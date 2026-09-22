@@ -66,8 +66,8 @@ mkdir -p /etc/ssh-limit
 [ ! -f /etc/ssh-limit/user_speed_limits.db ] && touch /etc/ssh-limit/user_speed_limits.db
 chmod 644 /etc/ssh-limit/*.db
 
-# 5. Data Tracking Script ဖန်တီးခြင်း (/proc/PID/io မှ သုံးစွဲဒေတာ ဖတ်ယူခြင်း)
-echo "[*] Setting up background Data Limit Tracker..."
+# 5. Data Tracking Script ဖန်တီးခြင်း (Quota Exceeded Auto-Kill & Lock ပါဝင်)
+echo "[*] Setting up background Data Limit Tracker with Auto-Kill..."
 cat << 'EOF' > /usr/local/bin/track_user_data.sh
 #!/bin/bash
 DB="/etc/ssh-limit/user_data_limits.db"
@@ -103,6 +103,18 @@ while true; do
                     new_bytes=$(( old_bytes + diff ))
 
                     sed -i "s/^$U:.*/$U:$limit_mb:$new_bytes/" "$DB"
+
+                    # Data Quota ပြည့်/မပြည့် စစ်ဆေးခြင်း
+                    used_mb=$(( new_bytes / 1048576 ))
+                    if [ "$used_mb" -ge "$limit_mb" ]; then
+                        # ချိတ်ဆက်ထားသော IP connection များကို kill ပြုလုပ်ခြင်း
+                        user_pids=$(ss -tnp 2>/dev/null | grep dropbear | grep "$CLI_IP" | grep -o 'pid=[0-9]*' | cut -d= -f2)
+                        for p in $user_pids; do
+                            kill -9 "$p" 2>/dev/null
+                        done
+                        # ထပ်မံ ချိတ်မရစေရန် Password lock ပြုလုပ်ခြင်း
+                        passwd -l "$U" >/dev/null 2>&1
+                    fi
                 fi
             fi
         fi
@@ -243,7 +255,29 @@ EOF
 systemctl daemon-reload
 systemctl enable --now device-limiter.service
 
-# 9. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
+# 9. Menu Online Count အတွက် get_online_users.sh ထည့်သွင်းခြင်း
+echo "[*] Setting up online users count helper..."
+cat << 'EOF' > /usr/local/bin/get_online_users.sh
+#!/bin/bash
+u="$1"
+[ -z "$u" ] && echo 0 && exit 0
+
+user_ips=$(journalctl -u dropbear -n 50 --no-pager 2>/dev/null | grep "Password auth succeeded for '$u'" | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$/) print $i}' | sed 's/:[0-9]*$//' | tail -n 10 | sort -u)
+
+pids=()
+for ip in $user_ips; do
+    found_pids=$(ss -tnp 2>/dev/null | grep dropbear | grep "$ip" | grep -o 'pid=[0-9]*' | cut -d= -f2)
+    for p in $found_pids; do
+        pids+=("$p")
+    done
+done
+
+unique_pids=($(printf "%s\n" "${pids[@]}" 2>/dev/null | sort -u))
+echo "${#unique_pids[@]}"
+EOF
+chmod +x /usr/local/bin/get_online_users.sh
+
+# 10. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
 echo "[*] Cloning private repository using Token..."
 rm -rf /tmp/vps_repo
 CLONE_URL="https://${GITHUB_TOKEN}@github.com/${REPO_USER}/${REPO_NAME}.git"
