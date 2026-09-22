@@ -7,7 +7,7 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 echo "=========================================="
-echo "   Setting up Home VPN Manager (Private)  "
+echo "    Setting up Home VPN Manager (Private)  "
 echo "=========================================="
 
 # GitHub Token နှင့် Repository အချက်အလက်များ
@@ -20,16 +20,14 @@ echo "[*] Updating system and installing required packages..."
 apt update && apt upgrade -y
 apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server
 
-# 2. Dropbear Port နှင့် Config ကို မှန်ကန်စွာ သတ်မှတ်ခြင်း
+# 2. Dropbear Port နှင့် Systemd Override ဖြင့် Banner မှန်ကန်စွာ ချိတ်ဆက်ခြင်း
 echo "[*] Configuring Dropbear and SSH settings..."
-cat << 'EOF' > /etc/default/dropbear
-NO_START=0
-DROPBEAR_PORT=442
-DROPBEAR_EXTRA_ARGS="-p 109"
-DROPBEAR_BANNER="/etc/banner.txt"
-RST=
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-EOF
+mkdir -p /etc/systemd/system/dropbear.service.d
+cat << 'DROPOVR' > /etc/systemd/system/dropbear.service.d/override.conf
+[Service]
+ExecStart=
+ExecStart=/usr/sbin/dropbear -EF -p 109 -W 65536 -p 442 -b /etc/issue.net
+DROPOVR
 
 systemctl daemon-reload
 systemctl enable dropbear
@@ -47,7 +45,7 @@ mkdir -p /etc/ssh-limit
 [ ! -f /etc/ssh-limit/user_limits.db ] && touch /etc/ssh-limit/user_limits.db
 [ ! -f /etc/ssh-limit/user_speed_limits.db ] && touch /etc/ssh-limit/user_speed_limits.db
 
-# 4. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh နှင့် banner.txt ထည့်သွင်းခြင်း
+# 4. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh နှင့် issue.net (banner) ထည့်သွင်းခြင်း
 echo "[*] Cloning private repository using Token..."
 rm -rf /tmp/vps_repo
 CLONE_URL="https://${GITHUB_TOKEN}@github.com/${REPO_USER}/${REPO_NAME}.git"
@@ -61,12 +59,15 @@ if git clone "$CLONE_URL" /tmp/vps_repo; then
         echo "[!] Warning: menu.sh not found in the repository!"
     fi
 
+    # banner.txt အစား /etc/issue.net ကို သုံးပြီး carriage return တွေနဲ့ မှန်ကန်စွာ ကူးယူခြင်း
     if [ -f "/tmp/vps_repo/banner.txt" ]; then
-        cp /tmp/vps_repo/banner.txt /etc/banner.txt
+        cp /tmp/vps_repo/banner.txt /etc/issue.net
         systemctl restart dropbear
         echo "[*] Custom SSH Banner configured successfully!"
     else
-        echo "[!] Warning: banner.txt not found in the repository!"
+        # အကယ်၍ repository ထဲမှာ banner.txt မရှိခဲ့ရင် default သပ်ရပ်တဲ့ banner ကို အလိုအလျောက် ဖန်တီးပေးမည်
+        printf "========================================\r\n★ PREMIUM SSH / VPN SERVER ★\r\n========================================\r\nUsername : \$USER\r\nDevice Limit : 1 Device(s)\r\nSpeed Limit : Unlimited\r\nUsed Data : 0.0 MB\r\nTotal Quota : 10.0 GB\r\nRemaining Data : 10.0 GB\r\nExpired Date : Lifetime\r\n========================================\r\nChannel: https://t.me/home9009\r\nAdmin: @whoru139\r\n========================================\r\n" > /etc/issue.net
+        echo "[*] Default Banner configured successfully!"
     fi
 
     rm -rf /tmp/vps_repo
