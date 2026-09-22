@@ -443,7 +443,7 @@ user_manager() {
                 read -p "Enter Quota in GB (e.g. 5): " qg; [ -z "$qg" ] && qg=5
                 read -p "Enter Speed Limit in Mbps (0 for unlimited): " sl; [ -z "$sl" ] && sl=0
                 read -p "Enter Expired Days (e.g. 30, 0 for lifetime): " exp_days; [ -z "$exp_days" ] && exp_days=30
-                useradd -M -s /bin/false "$u" 2>/dev/null
+                useradd -M -s /bin/ "$u"bash 2>/dev/null
                 echo "$u:$p" | chpasswd
                 if [ "$exp_days" -gt 0 ] 2>/dev/null; then
                     exp_calc=$(date -d "+${exp_days} days" +"%Y-%m-%d")
