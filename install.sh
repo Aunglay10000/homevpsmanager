@@ -130,7 +130,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now data-tracker.service
 
-# 6. Post-Login Banner Script ဖန်တီးခြင်း
+# 6. Post-Login Dynamic Banner Script ဖန်တီးခြင်း
 echo "[*] Setting up dynamic Post-Login Banner Generator..."
 cat << 'EOF' > /usr/local/bin/user_post_login.sh
 #!/bin/bash
@@ -139,6 +139,7 @@ TARGET_USER="$1"
 [[ -z "$TARGET_USER" || "$TARGET_USER" == "root" || "$TARGET_USER" == "ubuntu" ]] && exit 0
 
 DATA_DB="/etc/ssh-limit/user_data_limits.db"
+LIMIT_DB="/etc/ssh-limit/user_limits.db"
 [ ! -f "$DATA_DB" ] && exit 0
 
 USER_DATA=$(grep "^$TARGET_USER:" "$DATA_DB" 2>/dev/null | tail -n 1)
@@ -149,6 +150,9 @@ USED_BYTES=$(echo "$USER_DATA" | cut -d: -f3)
 [ -z "$TOTAL_MB" ] && TOTAL_MB=10240
 [ -z "$USED_BYTES" ] && USED_BYTES=0
 
+DEV_LIMIT=$(grep "^$TARGET_USER:" "$LIMIT_DB" 2>/dev/null | cut -d: -f2)
+[ -z "$DEV_LIMIT" ] && DEV_LIMIT=1
+
 USED_MB=$(awk "BEGIN {printf \"%.1f\", $USED_BYTES / 1048576}")
 USED_GB=$(awk "BEGIN {printf \"%.2f\", $USED_BYTES / 1073741824}")
 TOTAL_GB=$(awk "BEGIN {printf \"%.1f\", $TOTAL_MB / 1024}")
@@ -158,7 +162,6 @@ REM_GB=$(awk "BEGIN {printf \"%.2f\", $REM_MB / 1024}")
 
 EXP_DATE=$(chage -l "$TARGET_USER" 2>/dev/null | grep "Account expires" | cut -d: -f2 | xargs)
 [ -z "$EXP_DATE" ] || [ "$EXP_DATE" == "never" ] && EXP_DATE=$(date -d "+30 days" "+%b %d, %Y")
-DEV_LIMIT="1"
 
 cat << BANNER > /etc/issue.net
 <font color="#00FFCC">================================</font><br>
@@ -185,7 +188,62 @@ sed -i '\|user_post_login.sh|d' /etc/pam.d/common-session
 echo "session optional pam_exec.so /usr/local/bin/user_post_login.sh" >> /etc/pam.d/dropbear
 echo "session optional pam_exec.so /usr/local/bin/user_post_login.sh" >> /etc/pam.d/common-session
 
-# 8. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
+# 8. Device Limit Auto-Kill Daemon ဖန်တီးခြင်း
+echo "[*] Setting up Device Limit Auto-Kill Daemon..."
+cat << 'EOF' > /usr/local/bin/device_limiter.sh
+#!/bin/bash
+LIMIT_DB="/etc/ssh-limit/user_limits.db"
+
+while true; do
+    if [ -f "$LIMIT_DB" ]; then
+        while IFS=: read -r user max_dev; do
+            [[ -z "$user" || "$user" =~ ^# ]] && continue
+            [ -z "$max_dev" ] && max_dev=1
+
+            user_ips=$(journalctl -u dropbear -n 50 --no-pager 2>/dev/null | grep "Password auth succeeded for '$user'" | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$/) print $i}' | sed 's/:[0-9]*$//' | tail -n 10 | sort -u)
+
+            pids=()
+            for ip in $user_ips; do
+                found_pids=$(ss -tnp 2>/dev/null | grep dropbear | grep "$ip" | grep -o 'pid=[0-9]*' | cut -d= -f2)
+                for p in $found_pids; do
+                    pids+=("$p")
+                done
+            done
+
+            unique_pids=($(printf "%s\n" "${pids[@]}" 2>/dev/null | sort -u))
+            count=${#unique_pids[@]}
+
+            if [ "$count" -gt "$max_dev" ]; then
+                excess=$(( count - max_dev ))
+                for (( i=0; i<excess; i++ )); do
+                    kill -9 "${unique_pids[$i]}" 2>/dev/null
+                done
+            fi
+        done < "$LIMIT_DB"
+    fi
+    sleep 2
+done
+EOF
+chmod +x /usr/local/bin/device_limiter.sh
+
+cat << 'EOF' > /etc/systemd/system/device-limiter.service
+[Unit]
+Description=SSH User Device Limiter
+After=network.target dropbear.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /usr/local/bin/device_limiter.sh
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now device-limiter.service
+
+# 9. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
 echo "[*] Cloning private repository using Token..."
 rm -rf /tmp/vps_repo
 CLONE_URL="https://${GITHUB_TOKEN}@github.com/${REPO_USER}/${REPO_NAME}.git"
