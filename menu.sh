@@ -25,16 +25,16 @@ vpn_protocols() {
         st_xray="[OFF]"; (systemctl is-active --quiet x-ui || systemctl is-active --quiet xray) 2>/dev/null && st_xray="${GREEN}[ON]${PLAIN}" || st_xray="${RED}[OFF]${PLAIN}"
 
         echo -e "${RED}=====================================================${PLAIN}"
-        echo -e "             ${YELLOW}★ VPN PROTOCOLS MANAGER ★${PLAIN}"
+        echo -e "            ${YELLOW}★ VPN PROTOCOLS MANAGER ★${PLAIN}"
         echo -e "${RED}=====================================================${PLAIN}"
-        echo -e " [1] Restart Dropbear SSH        $st_drop"
-        echo -e " [2] Restart BadVPN (UDPGW)      $st_badvpn"
-        echo -e " [3] Restart Websocket           $st_ws"
-        echo -e " [4] Restart Stunnel4 (SSL)      $st_stunnel"
-        echo -e " [5] Restart SlowDNS             $st_slowdns"
-        echo -e " [6] Restart WireGuard           $st_wg"
-        echo -e " [7] Restart SOCKS5 Proxy        $st_socks"
-        echo -e " [8] Restart Xray / X-UI         $st_xray"
+        echo -e " [1] Dropbear SSH                     $st_drop"
+        echo -e " [2] BadVPN (UDPGW)                 $st_badvpn"
+        echo -e " [3] Websocket                      $st_ws"
+        echo -e " [4] Stunnel4 (SSL)                 $st_stunnel"
+        echo -e " [5] SlowDNS                        $st_slowdns"
+        echo -e " [6] WireGuard                      $st_wg"
+        echo -e " [7] SOCKS5 Proxy                   $st_socks"
+        echo -e " [8] Xray / X-UI                    $st_xray"
         echo -e " [0] Back to Main Menu"
         echo -e "${RED}=====================================================${PLAIN}"
         read -p "Select option [0-8]: " popt
@@ -111,7 +111,7 @@ port_manager() {
     while true; do
         clear
         echo -e "${RED}=====================================================${PLAIN}"
-        echo -e "             ${YELLOW}★ CUSTOM PORT MANAGER ★${PLAIN}"
+        echo -e "            ${YELLOW}★ CUSTOM PORT MANAGER ★${PLAIN}"
         echo -e "${RED}=====================================================${PLAIN}"
         printf "%-22s %-12s %-15s\n" "SERVICE" "PORT" "STATUS"
         echo -e "${CYAN}-----------------------------------------------------${PLAIN}"
@@ -185,7 +185,7 @@ ssl_manager() {
     while true; do
         clear
         echo -e "${RED}=====================================================${PLAIN}"
-        echo -e "             ${YELLOW}★ SSL / CERTBOT MANAGER ★${PLAIN}"
+        echo -e "            ${YELLOW}★ SSL / CERTBOT MANAGER ★${PLAIN}"
         echo -e "${RED}=====================================================${PLAIN}"
         echo -e "${CYAN}Current SSL Status:${PLAIN}"
         if [ -f /etc/stunnel/stunnel.pem ]; then
@@ -233,7 +233,7 @@ auto_reboot() {
     while true; do
         clear
         echo -e "${RED}=====================================================${PLAIN}"
-        echo -e "             ${YELLOW}★ AUTO REBOOT MANAGER ★${PLAIN}"
+        echo -e "            ${YELLOW}★ AUTO REBOOT MANAGER ★${PLAIN}"
         echo -e "${RED}=====================================================${PLAIN}"
         echo -e "${CYAN}Current Reboot Schedule:${PLAIN}"
         current_job=$(crontab -l 2>/dev/null | grep -E "reboot")
@@ -443,7 +443,10 @@ user_manager() {
                 read -p "Enter Quota in GB (e.g. 5): " qg; [ -z "$qg" ] && qg=5
                 read -p "Enter Speed Limit in Mbps (0 for unlimited): " sl; [ -z "$sl" ] && sl=0
                 read -p "Enter Expired Days (e.g. 30, 0 for lifetime): " exp_days; [ -z "$exp_days" ] && exp_days=30
-                useradd -M -s /bin/ "$u"bash 2>/dev/null
+                
+                # ပြင်ဆင်ပြီးသား မှန်ကန်သော useradd command
+                useradd -m -s /bin/bash "$u"
+                
                 echo "$u:$p" | chpasswd
                 if [ "$exp_days" -gt 0 ] 2>/dev/null; then
                     exp_calc=$(date -d "+${exp_days} days" +"%Y-%m-%d")
@@ -534,20 +537,20 @@ user_manager() {
 while true; do
     clear
     echo -e "${RED}=====================================================${PLAIN}"
-    echo -e "             ${YELLOW}★ HOME  VPN  MANAGER ★${PLAIN}"
+    echo -e "            ${YELLOW}★ HOME  VPN  MANAGER ★${PLAIN}"
     echo -e " ${CYAN}Channel: https://t.me/home9009 | Admin: https://t.me/whoru139${PLAIN}"
     echo -e "${RED}=====================================================${PLAIN}"
     echo -e "${GREEN}BADVPN: 7300  WS: 80  STUNNEL: 443  SLOWDNS: 53${PLAIN}"
     echo -e "${GREEN}SOCKS: 1080  SSH: 109, 442${PLAIN}"
     echo -e "${RED}-----------------------------------------------------${PLAIN}"
-    echo -e "${GREEN}[1] > VPN PROTOCOLS         ${CYAN}[6 SERVICES]${PLAIN}"
-    echo -e "${GREEN}[2] > PORT MANAGER          ${YELLOW}[CUSTOM]${PLAIN}"
-    echo -e "${GREEN}[3] > SSL MANAGER           ${CYAN}[OPEN]${PLAIN}"
-    echo -e "${GREEN}[4] > BANNER SSH            ${GREEN}[HOME VPN]${PLAIN}"
-    echo -e "${GREEN}[5] > AUTO REBOOT           ${GREEN}[ON]${PLAIN}"
+    echo -e "${GREEN}[1] > VPN PROTOCOLS          ${CYAN}[6 SERVICES]${PLAIN}"
+    echo -e "${GREEN}[2] > PORT MANAGER           ${YELLOW}[CUSTOM]${PLAIN}"
+    echo -e "${GREEN}[3] > SSL MANAGER            ${CYAN}[OPEN]${PLAIN}"
+    echo -e "${GREEN}[4] > BANNER SSH             ${GREEN}[HOME VPN]${PLAIN}"
+    echo -e "${GREEN}[5] > AUTO REBOOT            ${GREEN}[ON]${PLAIN}"
     echo -e "${GREEN}[6] > LIMITS (DEV/DATA/SPEED) [ON]${PLAIN}"
-    echo -e "${GREEN}[7] > USERS FULL STATUS     ${CYAN}[CHECK]${PLAIN}"
-    echo -e "${GREEN}[8] > USER MANAGER          ${CYAN}[OPEN]${PLAIN}"
+    echo -e "${GREEN}[7] > USERS FULL STATUS      ${CYAN}[CHECK]${PLAIN}"
+    echo -e "${GREEN}[8] > USER MANAGER           ${CYAN}[OPEN]${PLAIN}"
     echo -e "${RED}-----------------------------------------------------${PLAIN}"
     echo -e "${GREEN}[0] > Exit${PLAIN}"
     echo -e "${RED}=====================================================${PLAIN}"
