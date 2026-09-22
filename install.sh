@@ -20,7 +20,7 @@ echo "[*] Updating system and installing required packages..."
 apt update && apt upgrade -y
 apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc libpam-modules
 
-# 2. Dropbear မစတင်မီ issue.net (Banner) ဖိုင် ကြိုတင်ဖန်တီးခြင်း
+# 2. Dropbear မစတင်မီ default issue.net (Banner) ဖိုင် ကြိုတင်ဖန်တီးခြင်း
 echo "[*] Creating default banner file..."
 cat << 'BANNER_DEFAULT' > /etc/issue.net
 <font color="#00FFCC">================================</font><br>
@@ -66,8 +66,8 @@ mkdir -p /etc/ssh-limit
 [ ! -f /etc/ssh-limit/user_speed_limits.db ] && touch /etc/ssh-limit/user_speed_limits.db
 chmod 644 /etc/ssh-limit/*.db
 
-# 5. Data Tracking Script ဖန်တီးခြင်း (Quota Auto-Kill, Lock & Auto-Unlock ပါဝင်)
-echo "[*] Setting up background Data Limit Tracker with Auto-Kill & Auto-Unlock..."
+# 5. Data Tracking Script ဖန်တီးခြင်း (Auto-Kill, Lock & Auto-Unlock ပါဝင်)
+echo "[*] Setting up background Data Limit Tracker..."
 cat << 'EOF' > /usr/local/bin/track_user_data.sh
 #!/bin/bash
 DB="/etc/ssh-limit/user_data_limits.db"
@@ -156,7 +156,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now data-tracker.service
 
-# 6. Post-Login Dynamic Banner Script ဖန်တီးခြင်း
+# 6. Post-Login Dynamic Banner Script ဖန်တီးခြင်း (Speed, Quota, Limits DB အပြည့်အစုံဖတ်ခြင်း)
 echo "[*] Setting up dynamic Post-Login Banner Generator..."
 cat << 'EOF' > /usr/local/bin/user_post_login.sh
 #!/bin/bash
@@ -166,28 +166,42 @@ TARGET_USER="$1"
 
 DATA_DB="/etc/ssh-limit/user_data_limits.db"
 LIMIT_DB="/etc/ssh-limit/user_limits.db"
-[ ! -f "$DATA_DB" ] && exit 0
+SPEED_DB="/etc/ssh-limit/user_speed_limits.db"
 
+# User Data ဖတ်ယူခြင်း
 USER_DATA=$(grep "^$TARGET_USER:" "$DATA_DB" 2>/dev/null | tail -n 1)
-[ -z "$USER_DATA" ] && exit 0
-
 TOTAL_MB=$(echo "$USER_DATA" | cut -d: -f2)
 USED_BYTES=$(echo "$USER_DATA" | cut -d: -f3)
-[ -z "$TOTAL_MB" ] && TOTAL_MB=10240
+[ -z "$TOTAL_MB" ] && TOTAL_MB=1024
 [ -z "$USED_BYTES" ] && USED_BYTES=0
 
+# Device Limit ဖတ်ယူခြင်း
 DEV_LIMIT=$(grep "^$TARGET_USER:" "$LIMIT_DB" 2>/dev/null | cut -d: -f2)
 [ -z "$DEV_LIMIT" ] && DEV_LIMIT=1
 
+# Speed Limit ဖတ်ယူခြင်း
+SPEED_LIMIT=$(grep "^$TARGET_USER:" "$SPEED_DB" 2>/dev/null | cut -d: -f2)
+if [ -z "$SPEED_LIMIT" ] || [ "$SPEED_LIMIT" == "0" ]; then
+    SPEED_TEXT="Unlimited"
+else
+    SPEED_TEXT="${SPEED_LIMIT}M"
+fi
+
+# MB / GB တွက်ချက်ခြင်း
 USED_MB=$(awk "BEGIN {printf \"%.1f\", $USED_BYTES / 1048576}")
 USED_GB=$(awk "BEGIN {printf \"%.2f\", $USED_BYTES / 1073741824}")
 TOTAL_GB=$(awk "BEGIN {printf \"%.1f\", $TOTAL_MB / 1024}")
-REM_MB=$(awk "BEGIN {printf \"%.1f\", $TOTAL_MB - $USED_MB}")
+REM_MB=$(awk "BEGIN {printf \"%.1f\", $TOTAL_MB - ($USED_BYTES / 1048576)}")
 [ $(awk "BEGIN {print ($REM_MB < 0)}") -eq 1 ] && REM_MB="0.0"
 REM_GB=$(awk "BEGIN {printf \"%.2f\", $REM_MB / 1024}")
 
-EXP_DATE=$(chage -l "$TARGET_USER" 2>/dev/null | grep "Account expires" | cut -d: -f2 | xargs)
-[ -z "$EXP_DATE" ] || [ "$EXP_DATE" == "never" ] && EXP_DATE=$(date -d "+30 days" "+%b %d, %Y")
+# Expired Date ဖတ်ယူခြင်း
+EXP_RAW=$(chage -l "$TARGET_USER" 2>/dev/null | grep "Account expires" | cut -d: -f2 | xargs)
+if [ -n "$EXP_RAW" ] && [ "$EXP_RAW" != "never" ]; then
+    EXP_DATE=$(date -d "$EXP_RAW" "+%b %d, %Y" 2>/dev/null || echo "$EXP_RAW")
+else
+    EXP_DATE=$(date -d "+30 days" "+%b %d, %Y")
+fi
 
 cat << BANNER > /etc/issue.net
 <font color="#00FFCC">================================</font><br>
@@ -195,7 +209,7 @@ cat << BANNER > /etc/issue.net
 <font color="#00FFCC">================================</font><br>
 <font color="#333333"><b>Username      : </b></font><font color="#009900"><b>${TARGET_USER}</b></font><br>
 <font color="#333333"><b>Device Limit  : </b></font><font color="#009900">${DEV_LIMIT} Device(s)</font><br>
-<font color="#333333"><b>Speed Limit   : </b></font><font color="#FF6600">Unlimited</font><br>
+<font color="#333333"><b>Speed Limit   : </b></font><font color="#FF6600">${SPEED_TEXT}</font><br>
 <font color="#333333"><b>Used Data     : </b></font><font color="#FF0000">${USED_MB} MB (${USED_GB} GB)</font><br>
 <font color="#333333"><b>Total Quota   : </b></font><font color="#0066FF">${TOTAL_GB} GB</font><br>
 <font color="#333333"><b>Remaining Data: </b></font><font color="#009900">${REM_GB} GB</font><br>
