@@ -66,13 +66,29 @@ mkdir -p /etc/ssh-limit
 [ ! -f /etc/ssh-limit/user_speed_limits.db ] && touch /etc/ssh-limit/user_speed_limits.db
 chmod 644 /etc/ssh-limit/*.db
 
-# 5. Data Tracking Script ဖန်တီးခြင်း (Quota Exceeded Auto-Kill & Lock ပါဝင်)
-echo "[*] Setting up background Data Limit Tracker with Auto-Kill..."
+# 5. Data Tracking Script ဖန်တီးခြင်း (Quota Auto-Kill, Lock & Auto-Unlock ပါဝင်)
+echo "[*] Setting up background Data Limit Tracker with Auto-Kill & Auto-Unlock..."
 cat << 'EOF' > /usr/local/bin/track_user_data.sh
 #!/bin/bash
 DB="/etc/ssh-limit/user_data_limits.db"
 
 while true; do
+    # Quota ပြန်တိုးထားပါက Lock ကျနေသော user များကို Auto-Unlock ပြုလုပ်ပေးခြင်း
+    if [ -f "$DB" ]; then
+        while IFS=: read -r u limit_mb used_bytes; do
+            [[ -z "$u" || "$u" =~ ^# ]] && continue
+            limit_mb=${limit_mb:-10240}
+            used_bytes=${used_bytes:-0}
+            used_mb=$(( used_bytes / 1048576 ))
+
+            if [ "$used_mb" -lt "$limit_mb" ]; then
+                status=$(passwd -S "$u" 2>/dev/null | awk '{print $2}')
+                [ "$status" == "L" ] && passwd -u "$u" >/dev/null 2>&1
+            fi
+        done < "$DB"
+    fi
+
+    # Active dropbear connection များမှ bytes သုံးစွဲမှု ဖတ်ယူခြင်း
     ss -tnp 2>/dev/null | grep dropbear | while read -r line; do
         PID=$(echo "$line" | grep -o 'pid=[0-9]*' | cut -d= -f2)
         CLI_IP=$(echo "$line" | awk '{print $5}' | sed 's/:[0-9]*$//')
@@ -104,15 +120,13 @@ while true; do
 
                     sed -i "s/^$U:.*/$U:$limit_mb:$new_bytes/" "$DB"
 
-                    # Data Quota ပြည့်/မပြည့် စစ်ဆေးခြင်း
+                    # Data Quota ပြည့်ပါက Kill ပြီး Lock ချခြင်း
                     used_mb=$(( new_bytes / 1048576 ))
                     if [ "$used_mb" -ge "$limit_mb" ]; then
-                        # ချိတ်ဆက်ထားသော IP connection များကို kill ပြုလုပ်ခြင်း
                         user_pids=$(ss -tnp 2>/dev/null | grep dropbear | grep "$CLI_IP" | grep -o 'pid=[0-9]*' | cut -d= -f2)
                         for p in $user_pids; do
                             kill -9 "$p" 2>/dev/null
                         done
-                        # ထပ်မံ ချိတ်မရစေရန် Password lock ပြုလုပ်ခြင်း
                         passwd -l "$U" >/dev/null 2>&1
                     fi
                 fi
