@@ -20,7 +20,12 @@ echo "[*] Updating system and installing required packages..."
 apt update && apt upgrade -y
 apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc
 
-# 2. Dropbear Default Config နှင့် Systemd Override ဖြင့် Port များနှင့် Banner ချိတ်ဆက်ခြင်း
+# 2. Dropbear မစတင်မီ issue.net (Banner) ဖိုင် ကြိုတင်ဖန်တီးခြင်း (Error မတက်စေရန်)
+echo "[*] Creating default banner file..."
+printf "========================================\r\n★ PREMIUM SSH / VPN SERVER ★\r\n========================================\r\nUsername : root\r\nDevice Limit : 1 Device(s)\r\nSpeed Limit : Unlimited\r\nUsed Data : 0.0 MB\r\nTotal Quota : 10.0 GB\r\nRemaining Data : 10.0 GB\r\nExpired Date : Lifetime\r\n========================================\r\n" > /etc/issue.net
+chmod 644 /etc/issue.net
+
+# 3. Dropbear Default Config နှင့် Systemd Override ဖြင့် Port များနှင့် Banner ချိတ်ဆက်ခြင်း
 echo "[*] Configuring Dropbear and SSH settings..."
 sed -i 's/NO_START=1/NO_START=0/g' /etc/default/dropbear 2>/dev/null
 sed -i 's/DROPBEAR_PORT=22/DROPBEAR_PORT=109/g' /etc/default/dropbear 2>/dev/null
@@ -41,14 +46,14 @@ sed -i 's/#PasswordAuthentication yes/PasswordAuthentication yes/g' /etc/ssh/ssh
 sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' /etc/ssh/sshd_config
 systemctl restart ssh
 
-# 3. Database directories များ ဖန်တီးခြင်း
+# 4. Database directories များ ဖန်တီးခြင်း
 echo "[*] Setting up database directories..."
 mkdir -p /etc/ssh-limit
 [ ! -f /etc/ssh-limit/user_data_limits.db ] && touch /etc/ssh-limit/user_data_limits.db
 [ ! -f /etc/ssh-limit/user_limits.db ] && touch /etc/ssh-limit/user_limits.db
 [ ! -f /etc/ssh-limit/user_speed_limits.db ] && touch /etc/ssh-limit/user_speed_limits.db
 
-# 4. Live Banner Generator script ဖန်တီးခြင်း
+# 5. Live Banner Generator script ဖန်တီးခြင်း
 echo "[*] Setting up live user banner generator..."
 cat << 'EOF' > /usr/local/bin/live_user_banner.sh
 #!/bin/bash
@@ -142,7 +147,7 @@ systemctl daemon-reload
 systemctl enable live-banner.service
 systemctl start live-banner.service
 
-# 5. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
+# 6. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
 echo "[*] Cloning private repository using Token..."
 rm -rf /tmp/vps_repo
 CLONE_URL="https://${GITHUB_TOKEN}@github.com/${REPO_USER}/${REPO_NAME}.git"
