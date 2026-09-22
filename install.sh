@@ -20,13 +20,16 @@ echo "[*] Updating system and installing required packages..."
 apt update && apt upgrade -y
 apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc
 
-# 2. Dropbear Port နှင့် Systemd Override ဖြင့် Banner မှန်ကန်စွာ ချိတ်ဆက်ခြင်း (ပြန်လည်ထည့်သွင်းပေးထားပါသည်)
+# 2. Dropbear Default Config နှင့် Systemd Override ဖြင့် Port များနှင့် Banner ချိတ်ဆက်ခြင်း
 echo "[*] Configuring Dropbear and SSH settings..."
+sed -i 's/NO_START=1/NO_START=0/g' /etc/default/dropbear 2>/dev/null
+sed -i 's/DROPBEAR_PORT=22/DROPBEAR_PORT=109/g' /etc/default/dropbear 2>/dev/null
+
 mkdir -p /etc/systemd/system/dropbear.service.d
 cat << 'DROPOVR' > /etc/systemd/system/dropbear.service.d/override.conf
 [Service]
 ExecStart=
-ExecStart=/usr/sbin/dropbear -EF -p 109 -W 65536 -p 442 -b /etc/issue.net
+ExecStart=/usr/sbin/dropbear -EF -p 109 -p 442 -b /etc/issue.net
 DROPOVR
 
 systemctl daemon-reload
