@@ -18,11 +18,23 @@ REPO_NAME="homevpsmanager"
 # 1. System packages များ install လုပ်ခြင်း
 echo "[*] Updating system and installing required packages..."
 apt update && apt upgrade -y
-apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc
+apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc libpam-modules
 
-# 2. Dropbear မစတင်မီ issue.net (Banner) ဖိုင် ကြိုတင်ဖန်တီးခြင်း (Error မတက်စေရန်)
+# 2. Dropbear မစတင်မီ issue.net (Banner) ဖိုင် ကြိုတင်ဖန်တီးခြင်း
 echo "[*] Creating default banner file..."
-printf "========================================\r\n★ PREMIUM SSH / VPN SERVER ★\r\n========================================\r\nUsername : root\r\nDevice Limit : 1 Device(s)\r\nSpeed Limit : Unlimited\r\nUsed Data : 0.0 MB\r\nTotal Quota : 10.0 GB\r\nRemaining Data : 10.0 GB\r\nExpired Date : Lifetime\r\n========================================\r\n" > /etc/issue.net
+cat << 'BANNER_DEFAULT' > /etc/issue.net
+<font color="#00FFCC">================================</font><br>
+<font color="#FF9900"><b>★ PREMIUM SSH / VPN SERVER ★</b></font><br>
+<font color="#00FFCC">================================</font><br>
+<font color="#333333"><b>Username      : </b></font><font color="#009900"><b>Welcome</b></font><br>
+<font color="#333333"><b>Device Limit  : </b></font><font color="#009900">1 Device(s)</font><br>
+<font color="#333333"><b>Speed Limit   : </b></font><font color="#FF6600">Unlimited</font><br>
+<font color="#333333"><b>Used Data     : </b></font><font color="#FF0000">0.0 MB (0.00 GB)</font><br>
+<font color="#333333"><b>Total Quota   : </b></font><font color="#0066FF">10.0 GB</font><br>
+<font color="#333333"><b>Remaining Data: </b></font><font color="#009900">10.00 GB</font><br>
+<font color="#333333"><b>Expired Date  : </b></font><font color="#CC6600">Active</font><br>
+<font color="#00FFCC">================================</font>
+BANNER_DEFAULT
 chmod 644 /etc/issue.net
 
 # 3. Dropbear Default Config နှင့် Systemd Override ဖြင့် Port များနှင့် Banner ချိတ်ဆက်ခြင်း
@@ -52,102 +64,128 @@ mkdir -p /etc/ssh-limit
 [ ! -f /etc/ssh-limit/user_data_limits.db ] && touch /etc/ssh-limit/user_data_limits.db
 [ ! -f /etc/ssh-limit/user_limits.db ] && touch /etc/ssh-limit/user_limits.db
 [ ! -f /etc/ssh-limit/user_speed_limits.db ] && touch /etc/ssh-limit/user_speed_limits.db
+chmod 644 /etc/ssh-limit/*.db
 
-# 5. Live Banner Generator script ဖန်တီးခြင်း
-echo "[*] Setting up live user banner generator..."
-cat << 'EOF' > /usr/local/bin/live_user_banner.sh
+# 5. Data Tracking Script ဖန်တီးခြင်း (/proc/PID/io မှ သုံးစွဲဒေတာ ဖတ်ယူခြင်း)
+echo "[*] Setting up background Data Limit Tracker..."
+cat << 'EOF' > /usr/local/bin/track_user_data.sh
 #!/bin/bash
+DB="/etc/ssh-limit/user_data_limits.db"
 
-LIMIT_DB="/etc/ssh-limit/user_limits.db"
-DATA_DB="/etc/ssh-limit/user_data_limits.db"
-SPEED_DB="/etc/ssh-limit/user_speed_limits.db"
+while true; do
+    ss -tnp 2>/dev/null | grep dropbear | while read -r line; do
+        PID=$(echo "$line" | grep -o 'pid=[0-9]*' | cut -d= -f2)
+        CLI_IP=$(echo "$line" | awk '{print $5}' | sed 's/:[0-9]*$//')
+        [ -z "$PID" ] && continue
 
-update_banner() {
-    local u="$1"
-    [ -z "$u" ] && return
-    [ "$u" == "ubuntu" ] || [ "$u" == "root" ] && return
+        U=$(journalctl -u dropbear -n 30 --no-pager 2>/dev/null | grep "Password auth succeeded" | grep "$CLI_IP" | tail -n1 | awk -F"'" '{print $2}')
+        [[ -z "$U" || "$U" == "root" || "$U" == "ubuntu" ]] && continue
 
-    dev_limit=$(grep "^$u:" "$LIMIT_DB" 2>/dev/null | cut -d: -f2)
-    [ -z "$dev_limit" ] && dev_limit=1
+        if [ -f "/proc/$PID/io" ]; then
+            r_char=$(grep "^rchar:" /proc/$PID/io 2>/dev/null | awk '{print $2}')
+            w_char=$(grep "^wchar:" /proc/$PID/io 2>/dev/null | awk '{print $2}')
+            curr=$(( ${r_char:-0} + ${w_char:-0} ))
 
-    speed_limit=$(grep "^$u:" "$SPEED_DB" 2>/dev/null | cut -d: -f2)
-    if [ -z "$speed_limit" ] || [ "$speed_limit" == "0" ]; then
-        speed_limit="Unlimited"
-    else
-        speed_limit="${speed_limit} Mbps"
-    fi
+            track="/tmp/.io_${PID}"
+            if [ "$curr" -gt 0 ]; then
+                last=0
+                [ -f "$track" ] && last=$(cat "$track" 2>/dev/null)
+                last=${last:-0}
 
-    total_mb=$(grep "^$u:" "$DATA_DB" 2>/dev/null | cut -d: -f2)
-    used_raw=$(grep "^$u:" "$DATA_DB" 2>/dev/null | cut -d: -f3)
-    [ -z "$total_mb" ] && total_mb=5120
-    [ -z "$used_raw" ] && used_raw=0
+                if [ "$curr" -gt "$last" ]; then
+                    diff=$(( curr - last ))
+                    echo "$curr" > "$track"
 
-    if [ "$used_raw" -gt 1048576 ]; then
-        used_mb=$(awk "BEGIN {printf \"%.1f\", $used_raw / 1048576}")
-        used_gb=$(awk "BEGIN {printf \"%.2f\", $used_raw / 1073741824}")
-        rem_gb=$(awk "BEGIN {printf \"%.2f\", ($total_mb - ($used_raw / 1048576)) / 1024}")
-    else
-        used_mb=$(awk "BEGIN {printf \"%.1f\", $used_raw}")
-        used_gb=$(awk "BEGIN {printf \"%.2f\", $used_raw / 1024}")
-        rem_gb=$(awk "BEGIN {printf \"%.2f\", ($total_mb - $used_raw) / 1024}")
-    fi
-    total_gb=$(awk "BEGIN {printf \"%.1f\", $total_mb / 1024}")
+                    old_bytes=$(grep "^$U:" "$DB" 2>/dev/null | cut -d: -f3)
+                    limit_mb=$(grep "^$U:" "$DB" 2>/dev/null | cut -d: -f2)
+                    old_bytes=${old_bytes:-0}
+                    limit_mb=${limit_mb:-10240}
+                    new_bytes=$(( old_bytes + diff ))
 
-    if (( $(echo "$rem_gb < 0" | bc -l 2>/dev/null || echo 0) )); then
-        rem_gb="0.00"
-    fi
-
-    exp_raw=$(chage -l "$u" 2>/dev/null | grep "Account expires" | cut -d: -f2 | xargs)
-    if [ -n "$exp_raw" ] && [ "$exp_raw" != "never" ]; then
-        exp_date=$(date -d "$exp_raw" "+%b %d, %Y" 2>/dev/null)
-    else
-        exp_date=$(date -d "+30 days" "+%b %d, %Y")
-    fi
-
-    cat << BANNER_EOF > /etc/issue.net
-<font color="#00FFCC">========================================</font><br>
-<font color="#FFFF00"><b>★ PREMIUM SSH / VPN SERVER ★</b></font><br>
-<font color="#00FFCC">========================================</font><br>
-<font color="#FFFFFF"><b>Username : </b></font><font color="#00FF00">$u</font><br>
-<font color="#FFFFFF"><b>Device Limit : </b></font><font color="#00FF00">$dev_limit Device(s)</font><br>
-<font color="#FFFFFF"><b>Speed Limit : </b></font><font color="#FFA500">$speed_limit</font><br>
-<font color="#FFFFFF"><b>Used Data : </b></font><font color="#FF4444">$used_mb MB ($used_gb GB)</font><br>
-<font color="#FFFFFF"><b>Total Quota : </b></font><font color="#3399FF">$total_gb GB</font><br>
-<font color="#FFFFFF"><b>Remaining Data : </b></font><font color="#00FF00">$rem_gb GB</font><br>
-<font color="#FFFFFF"><b>Expired Date : </b></font><font color="#CC6600">$exp_date</font><br>
-<font color="#00FFCC">========================================</font>
-BANNER_EOF
-}
-
-journalctl -u dropbear -f -n 0 2>/dev/null | while read -r line; do
-    if echo "$line" | grep -qE "(login attempt|auth for|Password auth|Exit before auth)"; then
-        matched_user=$(echo "$line" | grep -oE "'[a-zA-Z0-9_-]+'" | tr -d "'" | grep -v -E "^(ubuntu|root)$" | head -n1)
-        [ -n "$matched_user" ] && update_banner "$matched_user"
-    fi
+                    sed -i "s/^$U:.*/$U:$limit_mb:$new_bytes/" "$DB"
+                fi
+            fi
+        fi
+    done
+    sleep 2
 done
 EOF
+chmod +x /usr/local/bin/track_user_data.sh
 
-chmod +x /usr/local/bin/live_user_banner.sh
-
-# Systemd Service ဖန်တီး၍ Run ခြင်း
-cat << 'BSRV' > /etc/systemd/system/live-banner.service
+# Data Tracker Service Systemd Setup
+cat << 'EOF' > /etc/systemd/system/data-tracker.service
 [Unit]
-Description=Live User SSH Banner Generator
+Description=SSH Data Limit Tracker
 After=network.target dropbear.service
 
 [Service]
-ExecStart=/usr/local/bin/live_user_banner.sh
+Type=simple
+ExecStart=/bin/bash /usr/local/bin/track_user_data.sh
 Restart=always
 
 [Install]
 WantedBy=multi-user.target
-BSRV
+EOF
 
 systemctl daemon-reload
-systemctl enable live-banner.service
-systemctl start live-banner.service
+systemctl enable --now data-tracker.service
 
-# 6. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
+# 6. Post-Login Banner Script ဖန်တီးခြင်း
+echo "[*] Setting up dynamic Post-Login Banner Generator..."
+cat << 'EOF' > /usr/local/bin/user_post_login.sh
+#!/bin/bash
+TARGET_USER="$1"
+[ -z "$TARGET_USER" ] && TARGET_USER="$PAM_USER"
+[[ -z "$TARGET_USER" || "$TARGET_USER" == "root" || "$TARGET_USER" == "ubuntu" ]] && exit 0
+
+DATA_DB="/etc/ssh-limit/user_data_limits.db"
+[ ! -f "$DATA_DB" ] && exit 0
+
+USER_DATA=$(grep "^$TARGET_USER:" "$DATA_DB" 2>/dev/null | tail -n 1)
+[ -z "$USER_DATA" ] && exit 0
+
+TOTAL_MB=$(echo "$USER_DATA" | cut -d: -f2)
+USED_BYTES=$(echo "$USER_DATA" | cut -d: -f3)
+[ -z "$TOTAL_MB" ] && TOTAL_MB=10240
+[ -z "$USED_BYTES" ] && USED_BYTES=0
+
+USED_MB=$(awk "BEGIN {printf \"%.1f\", $USED_BYTES / 1048576}")
+USED_GB=$(awk "BEGIN {printf \"%.2f\", $USED_BYTES / 1073741824}")
+TOTAL_GB=$(awk "BEGIN {printf \"%.1f\", $TOTAL_MB / 1024}")
+REM_MB=$(awk "BEGIN {printf \"%.1f\", $TOTAL_MB - $USED_MB}")
+[ $(awk "BEGIN {print ($REM_MB < 0)}") -eq 1 ] && REM_MB="0.0"
+REM_GB=$(awk "BEGIN {printf \"%.2f\", $REM_MB / 1024}")
+
+EXP_DATE=$(chage -l "$TARGET_USER" 2>/dev/null | grep "Account expires" | cut -d: -f2 | xargs)
+[ -z "$EXP_DATE" ] || [ "$EXP_DATE" == "never" ] && EXP_DATE=$(date -d "+30 days" "+%b %d, %Y")
+DEV_LIMIT="1"
+
+cat << BANNER > /etc/issue.net
+<font color="#00FFCC">================================</font><br>
+<font color="#FF9900"><b>★ PREMIUM SSH / VPN SERVER ★</b></font><br>
+<font color="#00FFCC">================================</font><br>
+<font color="#333333"><b>Username      : </b></font><font color="#009900"><b>${TARGET_USER}</b></font><br>
+<font color="#333333"><b>Device Limit  : </b></font><font color="#009900">${DEV_LIMIT} Device(s)</font><br>
+<font color="#333333"><b>Speed Limit   : </b></font><font color="#FF6600">Unlimited</font><br>
+<font color="#333333"><b>Used Data     : </b></font><font color="#FF0000">${USED_MB} MB (${USED_GB} GB)</font><br>
+<font color="#333333"><b>Total Quota   : </b></font><font color="#0066FF">${TOTAL_GB} GB</font><br>
+<font color="#333333"><b>Remaining Data: </b></font><font color="#009900">${REM_GB} GB</font><br>
+<font color="#333333"><b>Expired Date  : </b></font><font color="#CC6600">${EXP_DATE}</font><br>
+<font color="#00FFCC">================================</font>
+BANNER
+EOF
+chmod +x /usr/local/bin/user_post_login.sh
+
+# 7. PAM Dropbear နှင့် Common-Session တွင် ချိတ်ဆက်ခြင်း
+echo "[*] Hooking into PAM sessions..."
+touch /etc/pam.d/dropbear
+sed -i '\|user_post_login.sh|d' /etc/pam.d/dropbear
+sed -i '\|user_post_login.sh|d' /etc/pam.d/common-session
+
+echo "session optional pam_exec.so /usr/local/bin/user_post_login.sh" >> /etc/pam.d/dropbear
+echo "session optional pam_exec.so /usr/local/bin/user_post_login.sh" >> /etc/pam.d/common-session
+
+# 8. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
 echo "[*] Cloning private repository using Token..."
 rm -rf /tmp/vps_repo
 CLONE_URL="https://${GITHUB_TOKEN}@github.com/${REPO_USER}/${REPO_NAME}.git"
