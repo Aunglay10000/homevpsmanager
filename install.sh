@@ -20,11 +20,18 @@ echo "[*] Updating system and installing required packages..."
 apt update && apt upgrade -y
 apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server
 
-# 2. Dropbear Port နှင့် SSH Password Authentication ဖွင့်ခြင်း
+# 2. Dropbear Port နှင့် Config ကို မှန်ကန်စွာ သတ်မှတ်ခြင်း
 echo "[*] Configuring Dropbear and SSH settings..."
-sed -i 's/NO_START=1/NO_START=0/g' /etc/default/dropbear 2>/dev/null
-sed -i 's/DROPBEAR_PORT=22/DROPBEAR_PORT=443/g' /etc/default/dropbear 2>/dev/null
-grep -q "DROPBEAR_EXTRA_ARGS" /etc/default/dropbear || echo 'DROPBEAR_EXTRA_ARGS="-p 109 -p 143"' >> /etc/default/dropbear
+cat << 'EOF' > /etc/default/dropbear
+NO_START=0
+DROPBEAR_PORT=442
+DROPBEAR_EXTRA_ARGS="-p 109"
+DROPBEAR_BANNER="/etc/banner.txt"
+RST=
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EOF
+
+systemctl daemon-reload
 systemctl enable dropbear
 systemctl restart dropbear
 
@@ -40,7 +47,7 @@ mkdir -p /etc/ssh-limit
 [ ! -f /etc/ssh-limit/user_limits.db ] && touch /etc/ssh-limit/user_limits.db
 [ ! -f /etc/ssh-limit/user_speed_limits.db ] && touch /etc/ssh-limit/user_speed_limits.db
 
-# 4. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ကို ထည့်သွင်းခြင်း
+# 4. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh နှင့် banner.txt ထည့်သွင်းခြင်း
 echo "[*] Cloning private repository using Token..."
 rm -rf /tmp/vps_repo
 CLONE_URL="https://${GITHUB_TOKEN}@github.com/${REPO_USER}/${REPO_NAME}.git"
@@ -54,11 +61,8 @@ if git clone "$CLONE_URL" /tmp/vps_repo; then
         echo "[!] Warning: menu.sh not found in the repository!"
     fi
 
-    # 5. Banner ဖိုင်ကို သွင်းယူပြီး Dropbear တွင် ချိတ်ဆက်ခြင်း
     if [ -f "/tmp/vps_repo/banner.txt" ]; then
         cp /tmp/vps_repo/banner.txt /etc/banner.txt
-        sed -i '/-b /d' /etc/default/dropbear
-        sed -i 's|DROPBEAR_EXTRA_ARGS="\(.*\)"|DROPBEAR_EXTRA_ARGS="-b /etc/banner.txt \1"|' /etc/default/dropbear
         systemctl restart dropbear
         echo "[*] Custom SSH Banner configured successfully!"
     else
