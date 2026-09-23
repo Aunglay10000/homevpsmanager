@@ -18,7 +18,7 @@ REPO_NAME="homevpsmanager"
 # 1. System packages များ install လုပ်ခြင်း
 echo "[*] Updating system and installing required packages..."
 apt update && apt upgrade -y
-apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc libpam-modules python3
+apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc libpam-modules python3 psmisc
 
 # 2. Dropbear မစတင်မီ default issue.net (Banner) ဖိုင် ကြိုတင်ဖန်တီးခြင်း
 echo "[*] Creating default banner file..."
@@ -58,7 +58,100 @@ sed -i 's/#PasswordAuthentication yes/PasswordAuthentication yes/g' /etc/ssh/ssh
 sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' /etc/ssh/sshd_config
 systemctl restart ssh
 
-# 4. Database directories များ ဖန်တီးခြင်း
+# 4. Port 80 ငြိနေသော Apache/Nginx များ ပိတ်ပြီး WebSocket Dropbear Proxy တည်ဆောက်ခြင်း
+echo "[*] Setting up WebSocket Dropbear Proxy on Port 80..."
+systemctl stop apache2 2>/dev/null
+systemctl disable apache2 2>/dev/null
+systemctl stop nginx 2>/dev/null
+systemctl disable nginx 2>/dev/null
+fuser -k 80/tcp 2>/dev/null
+
+cat << 'EOF' > /usr/local/bin/ws-dropbear
+#!/usr/bin/env python3
+import socket, threading, select, sys
+
+LISTEN_PORT = 80
+TARGET_HOST = "127.0.0.1"
+TARGET_PORT = 109
+BUFFER_SIZE = 8192
+
+def handle_client(client_socket):
+    target_socket = None
+    try:
+        request = client_socket.recv(BUFFER_SIZE)
+        if not request:
+            client_socket.close()
+            return
+        
+        target_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        target_socket.connect((TARGET_HOST, TARGET_PORT))
+        
+        client_socket.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+        
+        sockets = [client_socket, target_socket]
+        while True:
+            r, _, _ = select.select(sockets, [], [], 60)
+            if not r:
+                break
+            if client_socket in r:
+                data = client_socket.recv(BUFFER_SIZE)
+                if not data: break
+                target_socket.sendall(data)
+            if target_socket in r:
+                data = target_socket.recv(BUFFER_SIZE)
+                if not data: break
+                client_socket.sendall(data)
+    except Exception:
+        pass
+    finally:
+        try: client_socket.close()
+        except: pass
+        if target_socket:
+            try: target_socket.close()
+            except: pass
+
+def main():
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        server.bind(("0.0.0.0", LISTEN_PORT))
+    except Exception:
+        sys.exit(1)
+    server.listen(100)
+    while True:
+        try:
+            client, _ = server.accept()
+            t = threading.Thread(target=handle_client, args=(client,))
+            t.daemon = True
+            t.start()
+        except Exception:
+            pass
+
+if __name__ == "__main__":
+    main()
+EOF
+chmod +x /usr/local/bin/ws-dropbear
+
+cat << 'EOF' > /etc/systemd/system/ws-dropbear.service
+[Unit]
+Description=Python WebSocket Dropbear Proxy
+After=network.target dropbear.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 /usr/local/bin/ws-dropbear
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now ws-dropbear.service
+
+# 5. Database directories များ ဖန်တီးခြင်း
 echo "[*] Setting up database directories..."
 mkdir -p /etc/ssh-limit
 [ ! -f /etc/ssh-limit/user_data_limits.db ] && touch /etc/ssh-limit/user_data_limits.db
@@ -66,7 +159,7 @@ mkdir -p /etc/ssh-limit
 [ ! -f /etc/ssh-limit/user_speed_limits.db ] && touch /etc/ssh-limit/user_speed_limits.db
 chmod 644 /etc/ssh-limit/*.db
 
-# 5. Data Tracking Script ဖန်တီးခြင်း (Auto-Kill, Lock & Auto-Unlock ပါဝင်)
+# 6. Data Tracking Script ဖန်တီးခြင်း (Auto-Kill, Lock & Auto-Unlock ပါဝင်)
 echo "[*] Setting up background Data Limit Tracker..."
 cat << 'EOF' > /usr/local/bin/track_user_data.sh
 #!/bin/bash
@@ -155,7 +248,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now data-tracker.service
 
-# 6. Live Banner Daemon ဖန်တီးခြင်း (Pre-Auth / Auth log အခြေပြု Dynamic Banner Updater)
+# 7. Live Banner Daemon ဖန်တီးခြင်း (Pre-Auth / Auth Log အခြေပြု Dynamic Banner Updater)
 echo "[*] Setting up Live Banner Daemon..."
 cat << 'EOF' > /usr/local/bin/live_banner_daemon.sh
 #!/bin/bash
@@ -253,7 +346,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now live-banner.service
 
-# 7. Device Limit Auto-Kill Daemon ဖန်တီးခြင်း
+# 8. Device Limit Auto-Kill Daemon ဖန်တီးခြင်း
 echo "[*] Setting up Device Limit Auto-Kill Daemon..."
 cat << 'EOF' > /usr/local/bin/device_limiter.sh
 #!/bin/bash
@@ -308,7 +401,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now device-limiter.service
 
-# 8. Menu Online Count အတွက် get_online_users.sh ထည့်သွင်းခြင်း
+# 9. Menu Online Count အတွက် get_online_users.sh ထည့်သွင်းခြင်း
 echo "[*] Setting up online users count helper..."
 cat << 'EOF' > /usr/local/bin/get_online_users.sh
 #!/bin/bash
@@ -330,7 +423,7 @@ echo "${#unique_pids[@]}"
 EOF
 chmod +x /usr/local/bin/get_online_users.sh
 
-# 9. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
+# 10. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
 echo "[*] Cloning private repository using Token..."
 rm -rf /tmp/vps_repo
 CLONE_URL="https://${GITHUB_TOKEN}@github.com/${REPO_USER}/${REPO_NAME}.git"
