@@ -75,14 +75,13 @@ vpn_protocols() {
                 echo -e "${YELLOW}           ★ SLOWDNS (DNSTT) SETUP MANAGER ★         ${PLAIN}"
                 echo -e "${CYAN}=====================================================${PLAIN}"
 
-                # 1. dnstt-server binary စစ်ဆေးခြင်းနှင့် compile လုပ်ခြင်း
                 if [ ! -f "/usr/local/bin/dnstt-server" ]; then
                     echo -e "${YELLOW}[*] Compiling dnstt-server from source...${PLAIN}"
                     echo "nameserver 1.1.1.1" > /etc/resolv.conf
                     echo "nameserver 8.8.8.8" >> /etc/resolv.conf
 
                     apt update -y && apt install -y golang-go git psmisc
-                    mkdir -p /etc/slowdns
+                    mkdir -p /etc/slowdns /tmp/dnstt
                     rm -rf /tmp/dnstt
                     git clone --depth=1 https://github.com/Mygod/dnstt.git /tmp/dnstt
                     cd /tmp/dnstt/dnstt-server
@@ -92,7 +91,6 @@ vpn_protocols() {
                     cd ~
                 fi
 
-                # 2. Nameserver (NS) Domain တောင်းယူခြင်း
                 echo ""
                 current_ns=""
                 [ -f "/etc/slowdns/ns_domain.conf" ] && current_ns=$(cat /etc/slowdns/ns_domain.conf)
@@ -110,7 +108,6 @@ vpn_protocols() {
                 fi
                 echo "$SLOW_NS" > /etc/slowdns/ns_domain.conf
 
-                # 3. Key Pair စစ်ဆေးခြင်းနှင့် ထုတ်ယူခြင်း
                 mkdir -p /etc/slowdns
                 if [ ! -f "/etc/slowdns/server.key" ] || [ ! -f "/etc/slowdns/server.pub" ]; then
                     echo -e "${YELLOW}[*] Generating SlowDNS Key Pair...${PLAIN}"
@@ -121,7 +118,6 @@ vpn_protocols() {
 
                 PUB_KEY=$(cat /etc/slowdns/server.pub 2>/dev/null)
 
-                # 4. Port 53 ရှင်းလင်းပြီး Systemd Service စတင်ခြင်း
                 echo -e "${YELLOW}[*] Starting SlowDNS server service...${PLAIN}"
                 systemctl stop systemd-resolved 2>/dev/null
                 systemctl disable systemd-resolved 2>/dev/null
@@ -129,7 +125,7 @@ vpn_protocols() {
                 echo "nameserver 8.8.8.8" >> /etc/resolv.conf
                 fuser -k 53/udp 2>/dev/null
 
-                cat << EOF > /etc/systemd/system/server-sldns.service
+                cat << EOFSLD > /etc/systemd/system/server-sldns.service
 [Unit]
 Description=SlowDNS DNSTT Server
 After=network.target dropbear.service
@@ -143,13 +139,12 @@ RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
-EOF
+EOFSLD
 
                 systemctl daemon-reload
                 systemctl enable --now server-sldns.service
                 systemctl restart server-sldns.service
 
-                # 5. Public Key နှင့် အချက်အလက်များ ထုတ်ပြပေးခြင်း
                 clear
                 echo -e "${CYAN}=====================================================${PLAIN}"
                 echo -e "${GREEN}        ★ SLOWDNS CONFIGURED SUCCESSFULLY ★         ${PLAIN}"
@@ -162,8 +157,8 @@ EOF
                 echo -e "${GREEN}${PUB_KEY}${PLAIN}"
                 echo -e "${CYAN}-----------------------------------------------------${PLAIN}"
                 echo -e "${YELLOW}Cloudflare DNS Records Settings:${PLAIN}"
-                echo -e "1. A Record  : e.g. dns.yourdomain.com -> Your VPS IP (DNS only)"
-                echo -e "2. NS Record : ${SLOW_NS} -> dns.yourdomain.com (DNS only)"
+                echo -e "1. A Record  : e.g. dns.homevpnpro.shop -> Your VPS IP (DNS only)"
+                echo -e "2. NS Record : ${SLOW_NS} -> dns.homevpnpro.shop (DNS only)"
                 echo -e "${CYAN}=====================================================${PLAIN}"
                 read -p "Press [Enter] to return..." dummy ;;
             6)
@@ -362,12 +357,8 @@ manage_single_user_limits() {
         cur_s=$(grep "^$u:" "$SPEED_DB" 2>/dev/null | cut -d: -f2)
         if [ -z "$cur_s" ] || [ "$cur_s" == "0" ]; then cur_s="Unlimited"; else cur_s="${cur_s} Mbps"; fi
         
-        if [ "$cur_used" -gt 1048576 ] 2>/dev/null; then
-            cur_used_mb=$(awk -v v="$cur_used" 'BEGIN {printf "%.1f", v / 1048576}')
-        else
-            cur_used_mb=$(awk -v v="$cur_used" 'BEGIN {printf "%.1f", v}')
-        fi
-        cur_q_gb=$(awk -v v="$cur_q" 'BEGIN {printf "%.1f", v / 1024}')
+        cur_used_mb=$(awk -v v="$cur_used" 'BEGIN {printf "%.1f", v / 1048576}')
+        cur_q_gb=$(awk -v v="$cur_q" 'BEGIN {printf "%.2f", v / 1024}')
 
         echo -e "${RED}=====================================================${PLAIN}"
         echo -e "       ${YELLOW}★ EDIT LIMITS FOR USER: ${GREEN}$u${YELLOW} ★${PLAIN}"
@@ -393,11 +384,13 @@ manage_single_user_limits() {
                     echo -e "${GREEN}Device limit updated!${PLAIN}"; sleep 1
                 fi ;;
             2)
-                read -p "Enter New Quota in GB (e.g. 10): " nq
+                read -p "Enter New Quota in GB (e.g. 10 or 0.1): " nq
                 if [ -n "$nq" ]; then
+                    new_mb=$(awk -v q="$nq" 'BEGIN {printf "%.0f", q * 1024}')
+                    [ -z "$new_mb" ] || [ "$new_mb" -le 0 ] 2>/dev/null && new_mb=100
                     sed -i "/^$u:/d" "$DATA_DB" 2>/dev/null
-                    echo "$u:$(( nq * 1024 )):$cur_used" >> "$DATA_DB"
-                    echo -e "${GREEN}Data quota updated!${PLAIN}"; sleep 1
+                    echo "$u:$new_mb:$cur_used" >> "$DATA_DB"
+                    echo -e "${GREEN}Data quota updated to ${nq} GB (${new_mb} MB)!${PLAIN}"; sleep 1.5
                 fi ;;
             3)
                 read -p "Enter New Speed in Mbps (0 for Unlimited): " ns
@@ -434,12 +427,8 @@ limits_status() {
             d_lim=$(grep "^$usr:" "$LIMIT_DB" 2>/dev/null | cut -d: -f2); [ -z "$d_lim" ] && d_lim=1
             q_lim=$(grep "^$usr:" "$DATA_DB" 2>/dev/null | cut -d: -f2); [ -z "$q_lim" ] && q_lim=5120
             u_used=$(grep "^$usr:" "$DATA_DB" 2>/dev/null | cut -d: -f3); [ -z "$u_used" ] && u_used=0
-            if [ "$u_used" -gt 1048576 ] 2>/dev/null; then
-                u_used_mb=$(awk -v v="$u_used" 'BEGIN {printf "%.1f MB", v / 1048576}')
-            else
-                u_used_mb=$(awk -v v="$u_used" 'BEGIN {printf "%.1f MB", v}')
-            fi
-            q_gb=$(awk -v v="$q_lim" 'BEGIN {printf "%.1f GB", v / 1024}')
+            u_used_mb=$(awk -v v="$u_used" 'BEGIN {printf "%.1f MB", v / 1048576}')
+            q_gb=$(awk -v v="$q_lim" 'BEGIN {printf "%.2f GB", v / 1024}')
             s_lim=$(grep "^$usr:" "$SPEED_DB" 2>/dev/null | cut -d: -f2)
             if [ -z "$s_lim" ] || [ "$s_lim" == "0" ]; then s_lim="Unlimited"; else s_lim="${s_lim}M"; fi
             printf " [%d]  %-14s %-10s %-15s %-12s %-12s\n" "$((i+1))" "$usr" "$d_lim Dev" "$u_used_mb" "$q_gb" "$s_lim"
@@ -485,14 +474,9 @@ users_full_status() {
             fi
             [ -z "$online_count" ] && online_count=0
 
-            if [ "$used" -gt 1048576 ] 2>/dev/null; then
-                used_mb=$(awk -v v="$used" 'BEGIN {printf "%.1f MB", v / 1048576}')
-                rem_gb=$(awk -v l="$limit" -v u="$used" 'BEGIN {r = (l - (u / 1048576)) / 1024; if (r < 0) r = 0; printf "%.2f GB", r}')
-            else
-                used_mb=$(awk -v v="$used" 'BEGIN {printf "%.1f MB", v}')
-                rem_gb=$(awk -v l="$limit" -v u="$used" 'BEGIN {r = (l - u) / 1024; if (r < 0) r = 0; printf "%.2f GB", r}')
-            fi
-            quota_gb=$(awk -v v="$limit" 'BEGIN {printf "%.1f GB", v / 1024}')
+            used_mb=$(awk -v v="$used" 'BEGIN {printf "%.1f MB", v / 1048576}')
+            rem_gb=$(awk -v l="$limit" -v u="$used" 'BEGIN {r = (l - (u / 1048576)) / 1024; if (r < 0) r = 0; printf "%.2f GB", r}')
+            quota_gb=$(awk -v v="$limit" 'BEGIN {printf "%.2f GB", v / 1024}')
 
             [ "$online_count" -gt 0 ] && status_color="${GREEN}" || status_color="${PLAIN}"
             exp_date=$(chage -l "$u" 2>/dev/null | grep "Account expires" | cut -d: -f2 | xargs)
@@ -521,21 +505,25 @@ user_manager() {
                 read -p "Enter Username: " u; [ -z "$u" ] && continue
                 read -p "Enter Password: " p
                 read -p "Enter Device Limit (e.g. 1): " dl; [ -z "$dl" ] && dl=1
-                read -p "Enter Quota in GB (e.g. 5): " qg; [ -z "$qg" ] && qg=5
+                read -p "Enter Quota in GB (e.g. 5 or 0.1): " qg; [ -z "$qg" ] && qg=5
                 read -p "Enter Speed Limit in Mbps (0 for unlimited): " sl; [ -z "$sl" ] && sl=0
                 read -p "Enter Expired Days (e.g. 30, 0 for lifetime): " exp_days; [ -z "$exp_days" ] && exp_days=30
                 
-                useradd -m -s /bin/bash "$u"
+                useradd -m -s /bin/bash "$u" 2>/dev/null
                 echo "$u:$p" | chpasswd
                 if [ "$exp_days" -gt 0 ] 2>/dev/null; then
                     exp_calc=$(date -d "+${exp_days} days" +"%Y-%m-%d")
                     chage -E "$exp_calc" "$u" 2>/dev/null
                 fi
+                
+                q_mb=$(awk -v q="$qg" 'BEGIN {printf "%.0f", q * 1024}')
+                [ -z "$q_mb" ] || [ "$q_mb" -le 0 ] 2>/dev/null && q_mb=100
+
                 sed -i "/^$u:/d" "$LIMIT_DB" 2>/dev/null; echo "$u:$dl" >> "$LIMIT_DB"
-                sed -i "/^$u:/d" "$DATA_DB" 2>/dev/null; echo "$u:$(( qg * 1024 )):0" >> "$DATA_DB"
+                sed -i "/^$u:/d" "$DATA_DB" 2>/dev/null; echo "$u:$q_mb:0" >> "$DATA_DB"
                 sed -i "/^$u:/d" "$SPEED_DB" 2>/dev/null; echo "$u:$sl" >> "$SPEED_DB"
                 passwd -u "$u" 2>/dev/null
-                echo -e "\n${GREEN}User '$u' created successfully!${PLAIN}"; read -p "Press Enter..." ;;
+                echo -e "\n${GREEN}User '$u' created with ${qg}GB (${q_mb}MB) quota!${PLAIN}"; read -p "Press Enter..." ;;
             2)
                 echo ""
                 echo -e "${YELLOW}=== SELECT USER TO DELETE ===${PLAIN}"
@@ -568,10 +556,14 @@ user_manager() {
                 read -p "Press Enter..." ;;
             3)
                 read -p "Enter Username to Renew Quota: " u; [ -z "$u" ] && continue
-                read -p "Enter New Quota in GB: " nq; [ -z "$nq" ] && nq=5
-                sed -i "s/^$u:.*/$u:$(( nq * 1024 )):0/" "$DATA_DB" 2>/dev/null
+                read -p "Enter New Quota in GB (e.g. 5 or 0.1): " nq; [ -z "$nq" ] && nq=5
+                new_mb=$(awk -v q="$nq" 'BEGIN {printf "%.0f", q * 1024}')
+                [ -z "$new_mb" ] || [ "$new_mb" -le 0 ] 2>/dev/null && new_mb=100
+                
+                sed -i "/^$u:/d" "$DATA_DB" 2>/dev/null
+                echo "$u:$new_mb:0" >> "$DATA_DB"
                 passwd -u "$u" 2>/dev/null
-                echo -e "\n${GREEN}Quota renewed for '$u' to ${nq}GB.${PLAIN}"; read -p "Press Enter..." ;;
+                echo -e "\n${GREEN}Quota renewed for '$u' to ${nq}GB (${new_mb}MB).${PLAIN}"; read -p "Press Enter..." ;;
             4)
                 echo ""
                 echo -e "${YELLOW}=== SELECT USER TO CHANGE EXPIRE DATE ===${PLAIN}"
