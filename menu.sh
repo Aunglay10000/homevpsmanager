@@ -118,6 +118,10 @@ vpn_protocols() {
 
                 PUB_KEY=$(cat /etc/slowdns/server.pub 2>/dev/null)
 
+                # Current Dropbear Primary Port ရှာဖွေခြင်း
+                dp_target=$(ss -tulpn 2>/dev/null | grep dropbear | grep -oE ":[0-9]+" | tr -d ":" | head -n1)
+                [ -z "$dp_target" ] && dp_target=109
+
                 echo -e "${YELLOW}[*] Starting SlowDNS server service...${PLAIN}"
                 systemctl stop systemd-resolved 2>/dev/null
                 systemctl disable systemd-resolved 2>/dev/null
@@ -133,7 +137,7 @@ After=network.target dropbear.service
 [Service]
 Type=simple
 User=root
-ExecStart=/usr/local/bin/dnstt-server -udp :53 -privkey-file /etc/slowdns/server.key ${SLOW_NS} 127.0.0.1:109
+ExecStart=/usr/local/bin/dnstt-server -udp :53 -privkey-file /etc/slowdns/server.key ${SLOW_NS} 127.0.0.1:${dp_target}
 Restart=always
 RestartSec=3
 
@@ -151,15 +155,11 @@ EOFSLD
                 echo -e "${CYAN}=====================================================${PLAIN}"
                 echo -e "Status         : ${GREEN}Active (Running)${PLAIN}"
                 echo -e "Nameserver(NS) : ${YELLOW}${SLOW_NS}${PLAIN}"
-                echo -e "Forward Port   : ${GREEN}Dropbear (109)${PLAIN}"
+                echo -e "Forward Port   : ${GREEN}Dropbear (${dp_target})${PLAIN}"
                 echo -e "${CYAN}-----------------------------------------------------${PLAIN}"
-                echo -e "${WHITE}★ PUBLIC KEY (Copy this into HTTP Injector) :${PLAIN}"
+                echo -e "★ PUBLIC KEY (Copy this into HTTP Injector) :"
                 echo -e "${GREEN}${PUB_KEY}${PLAIN}"
                 echo -e "${CYAN}-----------------------------------------------------${PLAIN}"
-                echo -e "${YELLOW}Cloudflare DNS Records Settings:${PLAIN}"
-                echo -e "1. A Record  : e.g. dns.homevpnpro.shop -> Your VPS IP (DNS only)"
-                echo -e "2. NS Record : ${SLOW_NS} -> dns.homevpnpro.shop (DNS only)"
-                echo -e "${CYAN}=====================================================${PLAIN}"
                 read -p "Press [Enter] to return..." dummy ;;
             6)
                 if ! command -v wg &> /dev/null; then
@@ -218,7 +218,7 @@ port_manager() {
         read -p "Select option [0-4]: " popt
         case "$popt" in
             1)
-                read -p "Enter Primary Port: " p1
+                read -p "Enter Primary Port (Target for WS/SSL/SlowDNS): " p1
                 read -p "Enter Secondary Port: " p2
                 if [ -n "$p1" ] && [ -n "$p2" ]; then
                     mkdir -p /etc/systemd/system/dropbear.service.d
@@ -228,7 +228,15 @@ ExecStart=
 ExecStart=/usr/sbin/dropbear -EF -p $p1 -W 65536 -p $p2 -b /etc/issue.net
 DROPOVR
                     systemctl daemon-reload && systemctl restart dropbear
-                    echo -e "${GREEN}Dropbear ports updated!${PLAIN}"; sleep 1.5
+
+                    # WebSocket, Stunnel4 နှင့် SlowDNS target ports များကို အလိုအလျောက် ပြောင်းလဲခြင်း
+                    [ -f "/usr/local/bin/ws-dropbear" ] && sed -i -E "s/(TARGET_PORT\s*=\s*)[0-9]+/\1$p1/" /usr/local/bin/ws-dropbear && systemctl restart ws-dropbear 2>/dev/null
+                    [ -f "/etc/stunnel/stunnel.conf" ] && sed -i -E "s/(connect\s*=\s*127\.0\.0\.1:)[0-9]+/\1$p1/" /etc/stunnel/stunnel.conf && (systemctl restart stunnel4 2>/dev/null || /etc/init.d/stunnel4 restart 2>/dev/null)
+                    [ -f "/etc/systemd/system/server-sldns.service" ] && sed -i -E "s/(127\.0\.0\.1:)[0-9]+/\1$p1/" /etc/systemd/system/server-sldns.service && systemctl daemon-reload && systemctl restart server-sldns.service 2>/dev/null
+
+                    echo -e "${GREEN}Dropbear ports updated to $p1, $p2!${PLAIN}"
+                    echo -e "${GREEN}WebSocket, Stunnel & SlowDNS targets synced to $p1!${PLAIN}"
+                    sleep 2
                 fi ;;
             2)
                 read -p "Enter New Websocket Port: " wsp
