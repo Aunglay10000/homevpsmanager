@@ -18,7 +18,7 @@ REPO_NAME="homevpsmanager"
 # 1. System packages များ install လုပ်ခြင်း
 echo "[*] Updating system and installing required packages..."
 apt update && apt upgrade -y
-apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc libpam-modules python3 psmisc
+apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc libpam-modules python3 psmisc openssl
 
 # 2. Dropbear မစတင်မီ default issue.net (Banner) ဖိုင် ကြိုတင်ဖန်တီးခြင်း
 echo "[*] Creating default banner file..."
@@ -58,14 +58,43 @@ sed -i 's/#PasswordAuthentication yes/PasswordAuthentication yes/g' /etc/ssh/ssh
 sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' /etc/ssh/sshd_config
 systemctl restart ssh
 
-# 4. Port 80 ငြိနေသော Apache/Nginx များ ပိတ်ပြီး WebSocket Dropbear Proxy တည်ဆောက်ခြင်း
-echo "[*] Setting up WebSocket Dropbear Proxy on Port 80..."
+# 4. Port 80/443 ငြိနေသော Apache/Nginx များကို ပိတ်သိမ်းခြင်း
+echo "[*] Clearing conflicting web servers on Port 80 and 443..."
 systemctl stop apache2 2>/dev/null
 systemctl disable apache2 2>/dev/null
 systemctl stop nginx 2>/dev/null
 systemctl disable nginx 2>/dev/null
 fuser -k 80/tcp 2>/dev/null
+fuser -k 443/tcp 2>/dev/null
 
+# 5. Stunnel4 (SSL/TLS Port 443 -> Dropbear 109) တည်ဆောက်ခြင်း
+echo "[*] Configuring Stunnel4 SSL/TLS on Port 443..."
+mkdir -p /etc/stunnel
+openssl req -new -newkey rsa:2048 -days 3650 -nodes -x509 \
+  -subj "/C=US/ST=None/L=None/O=VPN/OU=SSH/CN=vpn" \
+  -keyout /etc/stunnel/stunnel.key -out /etc/stunnel/stunnel.crt 2>/dev/null
+cat /etc/stunnel/stunnel.key /etc/stunnel/stunnel.crt > /etc/stunnel/stunnel.pem
+chmod 600 /etc/stunnel/stunnel.pem
+
+cat << 'EOF' > /etc/stunnel/stunnel.conf
+pid = /var/run/stunnel4.pid
+cert = /etc/stunnel/stunnel.pem
+client = no
+socket = a:SO_REUSEADDR=1
+socket = l:TCP_NODELAY=1
+socket = r:TCP_NODELAY=1
+
+[dropbear-ssl]
+accept = 0.0.0.0:443
+connect = 127.0.0.1:109
+EOF
+
+sed -i 's/ENABLED=0/ENABLED=1/g' /etc/default/stunnel4 2>/dev/null
+systemctl restart stunnel4 2>/dev/null || /etc/init.d/stunnel4 restart 2>/dev/null
+systemctl enable stunnel4 2>/dev/null
+
+# 6. WebSocket Dropbear Proxy တည်ဆောက်ခြင်း (Port 80)
+echo "[*] Setting up WebSocket Dropbear Proxy on Port 80..."
 cat << 'EOF' > /usr/local/bin/ws-dropbear
 #!/usr/bin/env python3
 import socket, threading, select, sys
@@ -151,7 +180,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now ws-dropbear.service
 
-# 5. Database directories များ ဖန်တီးခြင်း
+# 7. Database directories များ ဖန်တီးခြင်း
 echo "[*] Setting up database directories..."
 mkdir -p /etc/ssh-limit
 [ ! -f /etc/ssh-limit/user_data_limits.db ] && touch /etc/ssh-limit/user_data_limits.db
@@ -159,7 +188,7 @@ mkdir -p /etc/ssh-limit
 [ ! -f /etc/ssh-limit/user_speed_limits.db ] && touch /etc/ssh-limit/user_speed_limits.db
 chmod 644 /etc/ssh-limit/*.db
 
-# 6. Data Tracking Script ဖန်တီးခြင်း (Auto-Kill, Lock & Auto-Unlock ပါဝင်)
+# 8. Data Tracking Script ဖန်တီးခြင်း (Auto-Kill, Lock & Auto-Unlock ပါဝင်)
 echo "[*] Setting up background Data Limit Tracker..."
 cat << 'EOF' > /usr/local/bin/track_user_data.sh
 #!/bin/bash
@@ -248,7 +277,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now data-tracker.service
 
-# 7. Live Banner Daemon ဖန်တီးခြင်း (Pre-Auth / Auth Log အခြေပြု Dynamic Banner Updater)
+# 9. Live Banner Daemon ဖန်တီးခြင်း (Pre-Auth / Auth Log အခြေပြု Dynamic Banner Updater)
 echo "[*] Setting up Live Banner Daemon..."
 cat << 'EOF' > /usr/local/bin/live_banner_daemon.sh
 #!/bin/bash
@@ -346,7 +375,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now live-banner.service
 
-# 8. Device Limit Auto-Kill Daemon ဖန်တီးခြင်း
+# 10. Device Limit Auto-Kill Daemon ဖန်တီးခြင်း
 echo "[*] Setting up Device Limit Auto-Kill Daemon..."
 cat << 'EOF' > /usr/local/bin/device_limiter.sh
 #!/bin/bash
@@ -401,7 +430,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now device-limiter.service
 
-# 9. Menu Online Count အတွက် get_online_users.sh ထည့်သွင်းခြင်း
+# 11. Menu Online Count အတွက် get_online_users.sh ထည့်သွင်းခြင်း
 echo "[*] Setting up online users count helper..."
 cat << 'EOF' > /usr/local/bin/get_online_users.sh
 #!/bin/bash
@@ -423,7 +452,7 @@ echo "${#unique_pids[@]}"
 EOF
 chmod +x /usr/local/bin/get_online_users.sh
 
-# 10. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
+# 12. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
 echo "[*] Cloning private repository using Token..."
 rm -rf /tmp/vps_repo
 CLONE_URL="https://${GITHUB_TOKEN}@github.com/${REPO_USER}/${REPO_NAME}.git"
