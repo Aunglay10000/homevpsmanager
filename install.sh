@@ -196,8 +196,12 @@ DB="/etc/ssh-limit/user_data_limits.db"
 
 while true; do
     if [ -f "$DB" ]; then
-        main_pid=$(pgrep -f "^/usr/sbin/dropbear.*-p" | head -n1)
-        child_pids=($(pgrep -P "${main_pid:-0}" dropbear 2>/dev/null))
+        main_pids=($(pgrep -f "^/usr/sbin/dropbear"))
+        child_pids=()
+        for mp in "${main_pids[@]}"; do
+            cpids=$(pgrep -P "$mp" 2>/dev/null)
+            [ -n "$cpids" ] && child_pids+=($cpids)
+        done
 
         # 1. Quota မပြည့်သေးသော Locked User များကို Unlock စစ်ဆေးခြင်း
         while IFS=: read -r u limit_mb used_bytes; do
@@ -220,7 +224,7 @@ while true; do
                 limit_mb=${limit_mb:-5120}
                 used_bytes=${used_bytes:-0}
 
-                user_log_pids=($(journalctl -u dropbear -n 300 --no-pager 2>/dev/null | grep -iE "password auth succeeded for '$u'" | grep -oE "dropbear\[[0-9]+\]" | tr -d "dropbear[]" | sort -u))
+                user_log_pids=($(journalctl -u dropbear -n 500 --no-pager 2>/dev/null | grep -iE "password auth succeeded for '$u'" | grep -oE "dropbear\[[0-9]+\]" | tr -d "dropbear[]" | sort -u))
 
                 for cpid in "${child_pids[@]}"; do
                     is_user=0
@@ -283,7 +287,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now data-tracker.service
 
-# 9. Live Banner Daemon ဖန်တီးခြင်း (Pre-Auth / Auth Log အခြေပြု Dynamic Banner Updater)
+# 9. Live Banner Daemon ဖန်တီးခြင်း
 echo "[*] Setting up Live Banner Daemon..."
 cat << 'EOF' > /usr/local/bin/live_banner_daemon.sh
 #!/bin/bash
@@ -381,7 +385,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now live-banner.service
 
-# 10. Device Limit Auto-Kill Daemon ဖန်တီးခြင်း (Dropbear Child PID Based - ပြင်ဆင်ပြီး)
+# 10. Device Limit Auto-Kill Daemon ဖန်တီးခြင်း
 echo "[*] Setting up Device Limit Auto-Kill Daemon..."
 cat << 'EOF' > /usr/local/bin/device_limiter.sh
 #!/bin/bash
@@ -389,8 +393,12 @@ LIMIT_DB="/etc/ssh-limit/user_limits.db"
 
 while true; do
     if [ -f "$LIMIT_DB" ]; then
-        main_pid=$(pgrep -f "^/usr/sbin/dropbear.*-p" | head -n1)
-        child_pids=($(pgrep -P "${main_pid:-0}" dropbear 2>/dev/null))
+        main_pids=($(pgrep -f "^/usr/sbin/dropbear"))
+        child_pids=()
+        for mp in "${main_pids[@]}"; do
+            cpids=$(pgrep -P "$mp" 2>/dev/null)
+            [ -n "$cpids" ] && child_pids+=($cpids)
+        done
 
         if [ ${#child_pids[@]} -gt 0 ]; then
             while IFS=: read -r user max_dev; do
@@ -398,7 +406,7 @@ while true; do
                 [[ "$user" == "root" || "$user" == "ubuntu" ]] && continue
                 [ -z "$max_dev" ] && max_dev=1
 
-                user_log_pids=($(journalctl -u dropbear -n 300 --no-pager 2>/dev/null | grep -iE "password auth succeeded for '$user'" | grep -oE "dropbear\[[0-9]+\]" | tr -d "dropbear[]" | sort -u))
+                user_log_pids=($(journalctl -u dropbear -n 500 --no-pager 2>/dev/null | grep -iE "password auth succeeded for '$user'" | grep -oE "dropbear\[[0-9]+\]" | tr -d "dropbear[]" | sort -u))
 
                 matched_pids=()
                 for cpid in "${child_pids[@]}"; do
@@ -442,7 +450,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now device-limiter.service
 
-# 11. Menu Online Count အတွက် get_online_users.sh ထည့်သွင်းခြင်း (ပြင်ဆင်ပြီး)
+# 11. Menu Online Count အတွက် get_online_users.sh ထည့်သွင်းခြင်း
 echo "[*] Setting up online users count helper..."
 cat << 'EOF' > /usr/local/bin/get_online_users.sh
 #!/bin/bash
@@ -450,11 +458,15 @@ u="$1"
 [ -z "$u" ] && echo 0 && exit 0
 [[ "$u" == "root" || "$u" == "ubuntu" ]] && echo 0 && exit 0
 
-main_pid=$(pgrep -f "^/usr/sbin/dropbear.*-p" | head -n1)
-child_pids=($(pgrep -P "${main_pid:-0}" dropbear 2>/dev/null))
+main_pids=($(pgrep -f "^/usr/sbin/dropbear"))
+child_pids=()
+for mp in "${main_pids[@]}"; do
+    cpids=$(pgrep -P "$mp" 2>/dev/null)
+    [ -n "$cpids" ] && child_pids+=($cpids)
+done
 [ ${#child_pids[@]} -eq 0 ] && echo 0 && exit 0
 
-user_pids=($(journalctl -u dropbear -n 300 --no-pager 2>/dev/null | grep -iE "password auth succeeded for '$u'" | grep -oE "dropbear\[[0-9]+\]" | tr -d "dropbear[]" | sort -u))
+user_pids=($(journalctl -u dropbear -n 500 --no-pager 2>/dev/null | grep -iE "password auth succeeded for '$u'" | grep -oE "dropbear\[[0-9]+\]" | tr -d "dropbear[]" | sort -u))
 
 count=0
 for cpid in "${child_pids[@]}"; do
@@ -465,7 +477,6 @@ for cpid in "${child_pids[@]}"; do
         fi
     done
 done
-
 echo "$count"
 EOF
 chmod +x /usr/local/bin/get_online_users.sh
@@ -487,8 +498,12 @@ tc class add dev "$IFACE" parent 1: classid 1:999 htb rate 1000mbit ceil 1000mbi
 
 while true; do
     if [ -f "$SPEED_DB" ]; then
-        main_pid=$(pgrep -f "^/usr/sbin/dropbear.*-p" | head -n1)
-        child_pids=($(pgrep -P "${main_pid:-0}" dropbear 2>/dev/null))
+        main_pids=($(pgrep -f "^/usr/sbin/dropbear"))
+        child_pids=()
+        for mp in "${main_pids[@]}"; do
+            cpids=$(pgrep -P "$mp" 2>/dev/null)
+            [ -n "$cpids" ] && child_pids+=($cpids)
+        done
 
         while IFS=: read -r user speed_mbps; do
             [[ -z "$user" || "$user" =~ ^# ]] && continue
@@ -501,7 +516,7 @@ while true; do
             # Protocol Overhead (25%) ကို ပေါင်းစပ်တွက်ချက်၍ Speedtest တွင် ကိန်းဂဏန်း အတိအကျ ထွက်စေခြင်း
             actual_rate=$(awk -v s="$speed_mbps" 'BEGIN {printf "%.1f", s * 1.25}')
 
-            user_log_pids=($(journalctl -u dropbear -n 300 --no-pager 2>/dev/null | grep -iE "password auth succeeded for '$user'" | grep -oE "dropbear\[[0-9]+\]" | tr -d "dropbear[]" | sort -u))
+            user_log_pids=($(journalctl -u dropbear -n 500 --no-pager 2>/dev/null | grep -iE "password auth succeeded for '$user'" | grep -oE "dropbear\[[0-9]+\]" | tr -d "dropbear[]" | sort -u))
 
             for cpid in "${child_pids[@]}"; do
                 is_user=0
@@ -513,9 +528,7 @@ while true; do
                 done
 
                 if [ "$is_user" -eq 1 ]; then
-                    conns=$(ss -tnp 2>/dev/null | grep "pid=$cpid")
-                    ports=$(echo "$conns" | awk '{print $5}' | awk -F: '{print $NF}')
-                    
+                    ports=$(ss -tnp 2>/dev/null | grep "pid=$cpid" | awk '{print $5}' | sed -E 's/.*:([0-9]+)$/\1/' | grep -E '^[0-9]+$')
                     class_id=$(( (cpid % 800) + 10 ))
 
                     # Burst buffer ချိန်ညှိခြင်း
