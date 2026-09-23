@@ -18,7 +18,7 @@ REPO_NAME="homevpsmanager"
 # 1. System packages များ install လုပ်ခြင်း
 echo "[*] Updating system and installing required packages..."
 apt update && apt upgrade -y
-apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc libpam-modules
+apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc libpam-modules python3
 
 # 2. Dropbear မစတင်မီ default issue.net (Banner) ဖိုင် ကြိုတင်ဖန်တီးခြင်း
 echo "[*] Creating default banner file..."
@@ -138,7 +138,6 @@ done
 EOF
 chmod +x /usr/local/bin/track_user_data.sh
 
-# Data Tracker Service Systemd Setup
 cat << 'EOF' > /etc/systemd/system/data-tracker.service
 [Unit]
 Description=SSH Data Limit Tracker
@@ -156,7 +155,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now data-tracker.service
 
-# 6. Live Banner Daemon ဖန်တီးခြင်း (Dropbear Auth Log အခြေပြု Real-time Banner Updater)
+# 6. Live Banner Daemon ဖန်တီးခြင်း (Pre-Auth / Auth log အခြေပြု Dynamic Banner Updater)
 echo "[*] Setting up Live Banner Daemon..."
 cat << 'EOF' > /usr/local/bin/live_banner_daemon.sh
 #!/bin/bash
@@ -185,12 +184,23 @@ update_banner() {
     [ -z "$total_mb" ] && total_mb=1024
     [ -z "$used_bytes" ] && used_bytes=0
 
-    used_mb=$(awk "BEGIN {printf \"%.1f\", $used_bytes / 1048576}")
-    used_gb=$(awk "BEGIN {printf \"%.2f\", $used_bytes / 1073741824}")
-    total_gb=$(awk "BEGIN {printf \"%.1f\", $total_mb / 1024}")
-    rem_mb=$(awk "BEGIN {printf \"%.1f\", $total_mb - ($used_bytes / 1048576)}")
-    [ $(awk "BEGIN {print ($rem_mb < 0)}") -eq 1 ] && rem_mb="0.0"
-    rem_gb=$(awk "BEGIN {printf \"%.2f\", $rem_mb / 1024}")
+    calc_out=$(python3 -c "
+b = int('$used_bytes') if '$used_bytes'.isdigit() else 0
+mb_lim = int('$total_mb') if '$total_mb'.isdigit() else 1024
+u_mb = b / 1048576.0
+u_gb = b / 1073741824.0
+t_gb = mb_lim / 1024.0
+r_mb = mb_lim - u_mb
+if r_mb < 0: r_mb = 0.0
+r_gb = r_mb / 1024.0
+print(f'{u_mb:.1f}|{u_gb:.2f}|{t_gb:.1f}|{r_gb:.2f}')
+" 2>/dev/null)
+
+    if [ -n "$calc_out" ]; then
+        IFS='|' read -r used_mb used_gb total_gb rem_gb <<< "$calc_out"
+    else
+        used_mb="0.0"; used_gb="0.00"; total_gb="1.0"; rem_gb="1.00"
+    fi
 
     exp_raw=$(chage -l "$u" 2>/dev/null | grep "Account expires" | cut -d: -f2 | xargs)
     if [ -n "$exp_raw" ] && [ "$exp_raw" != "never" ]; then
@@ -206,7 +216,7 @@ update_banner() {
 <font color="#333333"><b>Username      : </b></font><font color="#009900"><b>$u</b></font><br>
 <font color="#333333"><b>Device Limit  : </b></font><font color="#009900">$dev_limit Device(s)</font><br>
 <font color="#333333"><b>Speed Limit   : </b></font><font color="#FF6600">$speed_text</font><br>
-<font color="#333333"><b>Used Data     : </b></font><font color="#FF0000">$used_mb MB (${used_gb} GB)</font><br>
+<font color="#333333"><b>Used Data     : </b></font><font color="#FF0000">$used_mb MB ($used_gb GB)</font><br>
 <font color="#333333"><b>Total Quota   : </b></font><font color="#0066FF">$total_gb GB</font><br>
 <font color="#333333"><b>Remaining Data: </b></font><font color="#009900">$rem_gb GB</font><br>
 <font color="#333333"><b>Expired Date  : </b></font><font color="#CC6600">$exp_date</font><br>
@@ -214,9 +224,12 @@ update_banner() {
 BANNER
 }
 
-journalctl -u dropbear -f -n 0 2>/dev/null | while read -r line; do
-    if echo "$line" | grep -q "Password auth succeeded for"; then
-        user_name=$(echo "$line" | awk -F"'" '{print $2}')
+last_user=$(journalctl -u dropbear -n 30 --no-pager 2>/dev/null | grep -oE "'[a-zA-Z0-9_-]+'" | tr -d "'" | grep -v -E "^(ubuntu|root)$" | tail -n1)
+[ -n "$last_user" ] && update_banner "$last_user"
+
+stdbuf -oL journalctl -u dropbear -f -n 0 2>/dev/null | while IFS= read -r line; do
+    if echo "$line" | grep -qE "(auth for|Password auth succeeded)"; then
+        user_name=$(echo "$line" | grep -oE "'[a-zA-Z0-9_-]+'" | tr -d "'" | grep -v -E "^(ubuntu|root)$" | head -n1)
         [ -n "$user_name" ] && update_banner "$user_name"
     fi
 done
