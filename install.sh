@@ -18,7 +18,7 @@ REPO_NAME="homevpsmanager"
 # 1. System packages များ install လုပ်ခြင်း
 echo "[*] Updating system and installing required packages..."
 apt update && apt upgrade -y
-apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc libpam-modules python3 psmisc openssl
+apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc libpam-modules python3 psmisc openssl golang-go
 
 # 2. Dropbear မစတင်မီ default issue.net (Banner) ဖိုင် ကြိုတင်ဖန်တီးခြင်း
 echo "[*] Creating default banner file..."
@@ -188,18 +188,21 @@ mkdir -p /etc/ssh-limit
 [ ! -f /etc/ssh-limit/user_speed_limits.db ] && touch /etc/ssh-limit/user_speed_limits.db
 chmod 644 /etc/ssh-limit/*.db
 
-# 8. Data Tracking Script ဖန်တီးခြင်း (Auto-Kill, Lock & Auto-Unlock ပါဝင်)
+# 8. Data Tracking Script ဖန်တီးခြင်း (Dropbear Child PID Based - ပြင်ဆင်ပြီး)
 echo "[*] Setting up background Data Limit Tracker..."
 cat << 'EOF' > /usr/local/bin/track_user_data.sh
 #!/bin/bash
 DB="/etc/ssh-limit/user_data_limits.db"
 
 while true; do
-    # Quota ပြန်တိုးထားပါက Lock ကျနေသော user များကို Auto-Unlock ပြုလုပ်ပေးခြင်း
     if [ -f "$DB" ]; then
+        main_pid=$(pgrep -f "^/usr/sbin/dropbear.*-p" | head -n1)
+        child_pids=($(pgrep -P "${main_pid:-0}" dropbear 2>/dev/null))
+
+        # 1. Quota မပြည့်သေးသော Locked User များကို Unlock စစ်ဆေးခြင်း
         while IFS=: read -r u limit_mb used_bytes; do
             [[ -z "$u" || "$u" =~ ^# ]] && continue
-            limit_mb=${limit_mb:-10240}
+            limit_mb=${limit_mb:-5120}
             used_bytes=${used_bytes:-0}
             used_mb=$(( used_bytes / 1048576 ))
 
@@ -208,53 +211,56 @@ while true; do
                 [ "$status" == "L" ] && passwd -u "$u" >/dev/null 2>&1
             fi
         done < "$DB"
-    fi
 
-    # Active dropbear connection များမှ bytes သုံးစွဲမှု ဖတ်ယူခြင်း
-    ss -tnp 2>/dev/null | grep dropbear | while read -r line; do
-        PID=$(echo "$line" | grep -o 'pid=[0-9]*' | cut -d= -f2)
-        CLI_IP=$(echo "$line" | awk '{print $5}' | sed 's/:[0-9]*$//')
-        [ -z "$PID" ] && continue
+        # 2. လက်ရှိ Active ဖြစ်နေသော User PID များမှ Data I/O စုဆောင်းခြင်း
+        if [ ${#child_pids[@]} -gt 0 ]; then
+            while IFS=: read -r u limit_mb used_bytes; do
+                [[ -z "$u" || "$u" =~ ^# ]] && continue
+                [[ "$u" == "root" || "$u" == "ubuntu" ]] && continue
+                limit_mb=${limit_mb:-5120}
+                used_bytes=${used_bytes:-0}
 
-        U=$(journalctl -u dropbear -n 30 --no-pager 2>/dev/null | grep "Password auth succeeded" | grep "$CLI_IP" | tail -n1 | awk -F"'" '{print $2}')
-        [[ -z "$U" || "$U" == "root" || "$U" == "ubuntu" ]] && continue
+                user_log_pids=($(journalctl -u dropbear -n 300 --no-pager 2>/dev/null | grep -iE "password auth succeeded for '$u'" | grep -oE "dropbear\[[0-9]+\]" | tr -d "dropbear[]" | sort -u))
 
-        if [ -f "/proc/$PID/io" ]; then
-            r_char=$(grep "^rchar:" /proc/$PID/io 2>/dev/null | awk '{print $2}')
-            w_char=$(grep "^wchar:" /proc/$PID/io 2>/dev/null | awk '{print $2}')
-            curr=$(( ${r_char:-0} + ${w_char:-0} ))
+                for cpid in "${child_pids[@]}"; do
+                    is_user=0
+                    for upid in "${user_log_pids[@]}"; do
+                        if [ "$cpid" == "$upid" ]; then
+                            is_user=1
+                            break
+                        fi
+                    done
 
-            track="/tmp/.io_${PID}"
-            if [ "$curr" -gt 0 ]; then
-                last=0
-                [ -f "$track" ] && last=$(cat "$track" 2>/dev/null)
-                last=${last:-0}
+                    if [ "$is_user" -eq 1 ] && [ -f "/proc/$cpid/io" ]; then
+                        r_char=$(grep "^rchar:" /proc/$cpid/io 2>/dev/null | awk '{print $2}')
+                        w_char=$(grep "^wchar:" /proc/$cpid/io 2>/dev/null | awk '{print $2}')
+                        curr=$(( ${r_char:-0} + ${w_char:-0} ))
 
-                if [ "$curr" -gt "$last" ]; then
-                    diff=$(( curr - last ))
-                    echo "$curr" > "$track"
+                        track="/tmp/.io_${cpid}"
+                        if [ "$curr" -gt 0 ]; then
+                            last=0
+                            [ -f "$track" ] && last=$(cat "$track" 2>/dev/null)
+                            last=${last:-0}
 
-                    old_bytes=$(grep "^$U:" "$DB" 2>/dev/null | cut -d: -f3)
-                    limit_mb=$(grep "^$U:" "$DB" 2>/dev/null | cut -d: -f2)
-                    old_bytes=${old_bytes:-0}
-                    limit_mb=${limit_mb:-10240}
-                    new_bytes=$(( old_bytes + diff ))
+                            if [ "$curr" -gt "$last" ]; then
+                                diff=$(( curr - last ))
+                                echo "$curr" > "$track"
 
-                    sed -i "s/^$U:.*/$U:$limit_mb:$new_bytes/" "$DB"
+                                used_bytes=$(( used_bytes + diff ))
+                                sed -i "s/^$u:.*/$u:$limit_mb:$used_bytes/" "$DB"
 
-                    # Data Quota ပြည့်ပါက Kill ပြီး Lock ချခြင်း
-                    used_mb=$(( new_bytes / 1048576 ))
-                    if [ "$used_mb" -ge "$limit_mb" ]; then
-                        user_pids=$(ss -tnp 2>/dev/null | grep dropbear | grep "$CLI_IP" | grep -o 'pid=[0-9]*' | cut -d= -f2)
-                        for p in $user_pids; do
-                            kill -9 "$p" 2>/dev/null
-                        done
-                        passwd -l "$U" >/dev/null 2>&1
+                                used_mb=$(( used_bytes / 1048576 ))
+                                if [ "$used_mb" -ge "$limit_mb" ]; then
+                                    kill -9 "$cpid" 2>/dev/null
+                                    passwd -l "$u" >/dev/null 2>&1
+                                fi
+                            fi
+                        fi
                     fi
-                fi
-            fi
+                done
+            done < "$DB"
         fi
-    done
+    fi
     sleep 2
 done
 EOF
@@ -375,7 +381,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now live-banner.service
 
-# 10. Device Limit Auto-Kill Daemon ဖန်တီးခြင်း
+# 10. Device Limit Auto-Kill Daemon ဖန်တီးခြင်း (Dropbear Child PID Based - ပြင်ဆင်ပြီး)
 echo "[*] Setting up Device Limit Auto-Kill Daemon..."
 cat << 'EOF' > /usr/local/bin/device_limiter.sh
 #!/bin/bash
@@ -383,30 +389,36 @@ LIMIT_DB="/etc/ssh-limit/user_limits.db"
 
 while true; do
     if [ -f "$LIMIT_DB" ]; then
-        while IFS=: read -r user max_dev; do
-            [[ -z "$user" || "$user" =~ ^# ]] && continue
-            [ -z "$max_dev" ] && max_dev=1
+        main_pid=$(pgrep -f "^/usr/sbin/dropbear.*-p" | head -n1)
+        child_pids=($(pgrep -P "${main_pid:-0}" dropbear 2>/dev/null))
 
-            user_ips=$(journalctl -u dropbear -n 50 --no-pager 2>/dev/null | grep "Password auth succeeded for '$user'" | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$/) print $i}' | sed 's/:[0-9]*$//' | tail -n 10 | sort -u)
+        if [ ${#child_pids[@]} -gt 0 ]; then
+            while IFS=: read -r user max_dev; do
+                [[ -z "$user" || "$user" =~ ^# ]] && continue
+                [[ "$user" == "root" || "$user" == "ubuntu" ]] && continue
+                [ -z "$max_dev" ] && max_dev=1
 
-            pids=()
-            for ip in $user_ips; do
-                found_pids=$(ss -tnp 2>/dev/null | grep dropbear | grep "$ip" | grep -o 'pid=[0-9]*' | cut -d= -f2)
-                for p in $found_pids; do
-                    pids+=("$p")
+                user_log_pids=($(journalctl -u dropbear -n 300 --no-pager 2>/dev/null | grep -iE "password auth succeeded for '$user'" | grep -oE "dropbear\[[0-9]+\]" | tr -d "dropbear[]" | sort -u))
+
+                matched_pids=()
+                for cpid in "${child_pids[@]}"; do
+                    for upid in "${user_log_pids[@]}"; do
+                        if [ "$cpid" == "$upid" ]; then
+                            matched_pids+=("$cpid")
+                            break
+                        fi
+                    done
                 done
-            done
 
-            unique_pids=($(printf "%s\n" "${pids[@]}" 2>/dev/null | sort -u))
-            count=${#unique_pids[@]}
-
-            if [ "$count" -gt "$max_dev" ]; then
-                excess=$(( count - max_dev ))
-                for (( i=0; i<excess; i++ )); do
-                    kill -9 "${unique_pids[$i]}" 2>/dev/null
-                done
-            fi
-        done < "$LIMIT_DB"
+                count=${#matched_pids[@]}
+                if [ "$count" -gt "$max_dev" ]; then
+                    excess=$(( count - max_dev ))
+                    for (( i=0; i<excess; i++ )); do
+                        kill -9 "${matched_pids[$i]}" 2>/dev/null
+                    done
+                fi
+            done < "$LIMIT_DB"
+        fi
     fi
     sleep 2
 done
@@ -430,29 +442,48 @@ EOF
 systemctl daemon-reload
 systemctl enable --now device-limiter.service
 
-# 11. Menu Online Count အတွက် get_online_users.sh ထည့်သွင်းခြင်း
+# 11. Menu Online Count အတွက် get_online_users.sh ထည့်သွင်းခြင်း (ပြင်ဆင်ပြီး)
 echo "[*] Setting up online users count helper..."
 cat << 'EOF' > /usr/local/bin/get_online_users.sh
 #!/bin/bash
 u="$1"
 [ -z "$u" ] && echo 0 && exit 0
+[[ "$u" == "root" || "$u" == "ubuntu" ]] && echo 0 && exit 0
 
-user_ips=$(journalctl -u dropbear -n 50 --no-pager 2>/dev/null | grep "Password auth succeeded for '$u'" | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$/) print $i}' | sed 's/:[0-9]*$//' | tail -n 10 | sort -u)
+main_pid=$(pgrep -f "^/usr/sbin/dropbear.*-p" | head -n1)
+child_pids=($(pgrep -P "${main_pid:-0}" dropbear 2>/dev/null))
+[ ${#child_pids[@]} -eq 0 ] && echo 0 && exit 0
 
-pids=()
-for ip in $user_ips; do
-    found_pids=$(ss -tnp 2>/dev/null | grep dropbear | grep "$ip" | grep -o 'pid=[0-9]*' | cut -d= -f2)
-    for p in $found_pids; do
-        pids+=("$p")
+user_pids=($(journalctl -u dropbear -n 300 --no-pager 2>/dev/null | grep -iE "password auth succeeded for '$u'" | grep -oE "dropbear\[[0-9]+\]" | tr -d "dropbear[]" | sort -u))
+
+count=0
+for cpid in "${child_pids[@]}"; do
+    for upid in "${user_pids[@]}"; do
+        if [ "$cpid" == "$upid" ]; then
+            ((count++))
+            break
+        fi
     done
 done
 
-unique_pids=($(printf "%s\n" "${pids[@]}" 2>/dev/null | sort -u))
-echo "${#unique_pids[@]}"
+echo "$count"
 EOF
 chmod +x /usr/local/bin/get_online_users.sh
 
-# 12. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
+# 12. SlowDNS (DNSTT) ကြိုတင် Compile လုပ်ထားခြင်း
+echo "[*] Compiling dnstt-server binary for SlowDNS..."
+mkdir -p /etc/slowdns /tmp/dnstt
+rm -rf /tmp/dnstt
+git clone --depth=1 https://github.com/Mygod/dnstt.git /tmp/dnstt 2>/dev/null
+if [ -d "/tmp/dnstt/dnstt-server" ]; then
+    cd /tmp/dnstt/dnstt-server
+    go build -ldflags="-s -w" -o /usr/local/bin/dnstt-server
+    chmod +x /usr/local/bin/dnstt-server
+    cd ~
+    rm -rf /tmp/dnstt
+fi
+
+# 13. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
 echo "[*] Cloning private repository using Token..."
 rm -rf /tmp/vps_repo
 CLONE_URL="https://${GITHUB_TOKEN}@github.com/${REPO_USER}/${REPO_NAME}.git"
@@ -471,6 +502,6 @@ else
 fi
 
 echo "=========================================="
-echo "    Installation Completed Successfully!   "
+echo "    Installation Completed Successfully!    "
 echo "=========================================="
 echo "Type 'menu' to start managing your VPN."
