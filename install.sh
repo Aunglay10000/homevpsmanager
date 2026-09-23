@@ -18,7 +18,7 @@ REPO_NAME="homevpsmanager"
 # 1. System packages များ install လုပ်ခြင်း
 echo "[*] Updating system and installing required packages..."
 apt update && apt upgrade -y
-apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc libpam-modules python3 psmisc openssl golang-go
+apt install -y curl wget git ufw net-tools build-essential cmake stunnel4 dropbear dante-server bc libpam-modules python3 psmisc openssl golang-go iproute2 iptables
 
 # 2. Dropbear မစတင်မီ default issue.net (Banner) ဖိုင် ကြိုတင်ဖန်တီးခြင်း
 echo "[*] Creating default banner file..."
@@ -188,7 +188,7 @@ mkdir -p /etc/ssh-limit
 [ ! -f /etc/ssh-limit/user_speed_limits.db ] && touch /etc/ssh-limit/user_speed_limits.db
 chmod 644 /etc/ssh-limit/*.db
 
-# 8. Data Tracking Script ဖန်တီးခြင်း (Dropbear Child PID Based - ပြင်ဆင်ပြီး)
+# 8. Data Tracking Script ဖန်တီးခြင်း (Dropbear Child PID Based - Quota Auto-Kill ပါဝင်)
 echo "[*] Setting up background Data Limit Tracker..."
 cat << 'EOF' > /usr/local/bin/track_user_data.sh
 #!/bin/bash
@@ -212,7 +212,7 @@ while true; do
             fi
         done < "$DB"
 
-        # 2. လက်ရှိ Active ဖြစ်နေသော User PID များမှ Data I/O စုဆောင်းခြင်း
+        # 2. Active User PID များမှ Data I/O စုဆောင်းခြင်း
         if [ ${#child_pids[@]} -gt 0 ]; then
             while IFS=: read -r u limit_mb used_bytes; do
                 [[ -z "$u" || "$u" =~ ^# ]] && continue
@@ -470,7 +470,93 @@ echo "$count"
 EOF
 chmod +x /usr/local/bin/get_online_users.sh
 
-# 12. SlowDNS (DNSTT) ကြိုတင် Compile လုပ်ထားခြင်း
+# 12. Speed Limiter Daemon ဖန်တီးခြင်း (Protocol Overhead 25% ပါဝင်သော Kernel TC စနစ်)
+echo "[*] Setting up Linux Traffic Control (TC) Speed Limiter..."
+cat << 'EOF' > /usr/local/bin/speed_limiter.sh
+#!/bin/bash
+SPEED_DB="/etc/ssh-limit/user_speed_limits.db"
+
+# Main Network Interface ရှာဖွေခြင်း
+IFACE=$(ip -4 route ls | grep default | grep -Po '(?<=dev )(\S+)' | head -n1)
+[ -z "$IFACE" ] && IFACE="eth0"
+
+# Root qdisc setup
+tc qdisc del dev "$IFACE" root 2>/dev/null
+tc qdisc add dev "$IFACE" root handle 1: htb default 999 2>/dev/null
+tc class add dev "$IFACE" parent 1: classid 1:999 htb rate 1000mbit ceil 1000mbit 2>/dev/null
+
+while true; do
+    if [ -f "$SPEED_DB" ]; then
+        main_pid=$(pgrep -f "^/usr/sbin/dropbear.*-p" | head -n1)
+        child_pids=($(pgrep -P "${main_pid:-0}" dropbear 2>/dev/null))
+
+        while IFS=: read -r user speed_mbps; do
+            [[ -z "$user" || "$user" =~ ^# ]] && continue
+            [[ "$user" == "root" || "$user" == "ubuntu" ]] && continue
+            
+            if [ -z "$speed_mbps" ] || [ "$speed_mbps" -le 0 ] 2>/dev/null; then
+                continue
+            fi
+
+            # Protocol Overhead (25%) ကို ပေါင်းစပ်တွက်ချက်၍ Speedtest တွင် ကိန်းဂဏန်း အတိအကျ ထွက်စေခြင်း
+            actual_rate=$(awk -v s="$speed_mbps" 'BEGIN {printf "%.1f", s * 1.25}')
+
+            user_log_pids=($(journalctl -u dropbear -n 300 --no-pager 2>/dev/null | grep -iE "password auth succeeded for '$user'" | grep -oE "dropbear\[[0-9]+\]" | tr -d "dropbear[]" | sort -u))
+
+            for cpid in "${child_pids[@]}"; do
+                is_user=0
+                for upid in "${user_log_pids[@]}"; do
+                    if [ "$cpid" == "$upid" ]; then
+                        is_user=1
+                        break
+                    fi
+                done
+
+                if [ "$is_user" -eq 1 ]; then
+                    conns=$(ss -tnp 2>/dev/null | grep "pid=$cpid")
+                    ports=$(echo "$conns" | awk '{print $5}' | awk -F: '{print $NF}')
+                    
+                    class_id=$(( (cpid % 800) + 10 ))
+
+                    # Burst buffer ချိန်ညှိခြင်း
+                    if ! tc class show dev "$IFACE" | grep -q "1:$class_id"; then
+                        tc class add dev "$IFACE" parent 1: classid 1:$class_id htb rate "${actual_rate}mbit" ceil "${actual_rate}mbit" burst 32k cburst 32k 2>/dev/null
+                    fi
+
+                    for p in $ports; do
+                        [ -z "$p" ] && continue
+                        if ! tc filter show dev "$IFACE" | grep -q "dport $p"; then
+                            tc filter add dev "$IFACE" protocol ip parent 1:0 prio 1 u32 match ip dport "$p" 0xffff flowid 1:$class_id 2>/dev/null
+                            tc filter add dev "$IFACE" protocol ip parent 1:0 prio 1 u32 match ip sport "$p" 0xffff flowid 1:$class_id 2>/dev/null
+                        fi
+                    done
+                fi
+            done
+        done < "$SPEED_DB"
+    fi
+    sleep 2
+done
+EOF
+chmod +x /usr/local/bin/speed_limiter.sh
+
+cat << 'EOF' > /etc/systemd/system/speed-limiter.service
+[Unit]
+Description=SSH User Speed Limiter Daemon
+After=network.target dropbear.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /usr/local/bin/speed_limiter.sh
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now speed-limiter.service
+
+# 13. SlowDNS (DNSTT) ကြိုတင် Compile လုပ်ထားခြင်း
 echo "[*] Compiling dnstt-server binary for SlowDNS..."
 mkdir -p /etc/slowdns /tmp/dnstt
 rm -rf /tmp/dnstt
@@ -483,7 +569,7 @@ if [ -d "/tmp/dnstt/dnstt-server" ]; then
     rm -rf /tmp/dnstt
 fi
 
-# 13. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
+# 14. Token ဖြင့် Private GitHub Repository ကို Clone ပြုလုပ်၍ menu.sh ထည့်သွင်းခြင်း
 echo "[*] Cloning private repository using Token..."
 rm -rf /tmp/vps_repo
 CLONE_URL="https://${GITHUB_TOKEN}@github.com/${REPO_USER}/${REPO_NAME}.git"
