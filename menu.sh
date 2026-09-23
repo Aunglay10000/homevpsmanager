@@ -17,9 +17,9 @@ vpn_protocols() {
         clear
         st_drop="[OFF]"; (systemctl is-active --quiet dropbear || pgrep dropbear >/dev/null) && st_drop="${GREEN}[ON]${PLAIN}" || st_drop="${RED}[OFF]${PLAIN}"
         st_badvpn="[OFF]"; (systemctl is-active --quiet badvpn || pgrep -f 7300 >/dev/null) && st_badvpn="${GREEN}[ON]${PLAIN}" || st_badvpn="${RED}[OFF]${PLAIN}"
-        st_ws="[OFF]"; (systemctl is-active --quiet ws-stunnel || ss -tulpn | grep -q :80) && st_ws="${GREEN}[ON]${PLAIN}" || st_ws="${RED}[OFF]${PLAIN}"
+        st_ws="[OFF]"; (systemctl is-active --quiet ws-dropbear || ss -tulpn | grep -q :80) && st_ws="${GREEN}[ON]${PLAIN}" || st_ws="${RED}[OFF]${PLAIN}"
         st_stunnel="[OFF]"; (systemctl is-active --quiet stunnel4 || pgrep stunnel4 >/dev/null) && st_stunnel="${GREEN}[ON]${PLAIN}" || st_stunnel="${RED}[OFF]${PLAIN}"
-        st_slowdns="[OFF]"; (systemctl is-active --quiet client-sldns || systemctl is-active --quiet server-sldns || pgrep -f sldns-server >/dev/null || ss -tulpn | grep -q :53) && st_slowdns="${GREEN}[ON]${PLAIN}" || st_slowdns="${RED}[OFF]${PLAIN}"
+        st_slowdns="[OFF]"; (systemctl is-active --quiet server-sldns || pgrep -f dnstt-server >/dev/null || ss -ulpn | grep -q :53) && st_slowdns="${GREEN}[ON]${PLAIN}" || st_slowdns="${RED}[OFF]${PLAIN}"
         st_wg="[OFF]"; systemctl is-active --quiet "wg-quick@wg0" 2>/dev/null && st_wg="${GREEN}[ON]${PLAIN}" || st_wg="${RED}[OFF]${PLAIN}"
         st_socks="[OFF]"; (systemctl is-active --quiet socks5 || ss -tulpn | grep -q :1080) && st_socks="${GREEN}[ON]${PLAIN}" || st_socks="${RED}[OFF]${PLAIN}"
         st_xray="[OFF]"; (systemctl is-active --quiet x-ui || systemctl is-active --quiet xray) 2>/dev/null && st_xray="${GREEN}[ON]${PLAIN}" || st_xray="${RED}[OFF]${PLAIN}"
@@ -28,13 +28,13 @@ vpn_protocols() {
         echo -e "            ${YELLOW}★ VPN PROTOCOLS MANAGER ★${PLAIN}"
         echo -e "${RED}=====================================================${PLAIN}"
         echo -e " [1] Dropbear SSH                     $st_drop"
-        echo -e " [2] BadVPN (UDPGW)                 $st_badvpn"
-        echo -e " [3] Websocket                      $st_ws"
-        echo -e " [4] Stunnel4 (SSL)                 $st_stunnel"
-        echo -e " [5] SlowDNS                        $st_slowdns"
-        echo -e " [6] WireGuard                      $st_wg"
-        echo -e " [7] SOCKS5 Proxy                   $st_socks"
-        echo -e " [8] Xray / X-UI                    $st_xray"
+        echo -e " [2] BadVPN (UDPGW)                  $st_badvpn"
+        echo -e " [3] Websocket                       $st_ws"
+        echo -e " [4] Stunnel4 (SSL)                  $st_stunnel"
+        echo -e " [5] SlowDNS                         $st_slowdns"
+        echo -e " [6] WireGuard                       $st_wg"
+        echo -e " [7] SOCKS5 Proxy                    $st_socks"
+        echo -e " [8] Xray / X-UI                     $st_xray"
         echo -e " [0] Back to Main Menu"
         echo -e "${RED}=====================================================${PLAIN}"
         read -p "Select option [0-8]: " popt
@@ -70,20 +70,102 @@ vpn_protocols() {
                 systemctl restart stunnel4 2>/dev/null
                 echo -e "${GREEN}Stunnel restarted!${PLAIN}"; sleep 1 ;;
             5)
-                if ! pgrep -f sldns-server >/dev/null && ! systemctl is-active --quiet client-sldns; then
-                    echo -e "${YELLOW}Setting up and starting SlowDNS server...${PLAIN}"
+                clear
+                echo -e "${CYAN}=====================================================${PLAIN}"
+                echo -e "${YELLOW}           ★ SLOWDNS (DNSTT) SETUP MANAGER ★         ${PLAIN}"
+                echo -e "${CYAN}=====================================================${PLAIN}"
+
+                # 1. dnstt-server binary စစ်ဆေးခြင်းနှင့် compile လုပ်ခြင်း
+                if [ ! -f "/usr/local/bin/dnstt-server" ]; then
+                    echo -e "${YELLOW}[*] Compiling dnstt-server from source...${PLAIN}"
+                    echo "nameserver 1.1.1.1" > /etc/resolv.conf
+                    echo "nameserver 8.8.8.8" >> /etc/resolv.conf
+
+                    apt update -y && apt install -y golang-go git psmisc
                     mkdir -p /etc/slowdns
-                    cat << 'EOFSND' > /usr/local/bin/sldns-server
-#!/bin/bash
-while true; do
-    nc -l -u -p 53 -v >/dev/null 2>&1
-    sleep 1
-done
-EOFSND
-                    chmod +x /usr/local/bin/sldns-server
-                    nohup /usr/local/bin/sldns-server >/dev/null 2>&1 &
+                    rm -rf /tmp/dnstt
+                    git clone --depth=1 https://github.com/Mygod/dnstt.git /tmp/dnstt
+                    cd /tmp/dnstt/dnstt-server
+                    go build -ldflags="-s -w" -o /usr/local/bin/dnstt-server
+                    chmod +x /usr/local/bin/dnstt-server
+                    rm -rf /tmp/dnstt
+                    cd ~
                 fi
-                echo -e "${GREEN}SlowDNS restarted and active!${PLAIN}"; sleep 1 ;;
+
+                # 2. Nameserver (NS) Domain တောင်းယူခြင်း
+                echo ""
+                current_ns=""
+                [ -f "/etc/slowdns/ns_domain.conf" ] && current_ns=$(cat /etc/slowdns/ns_domain.conf)
+                
+                if [ -n "$current_ns" ]; then
+                    echo -e "Current NS Domain: ${GREEN}${current_ns}${PLAIN}"
+                    read -p "Enter your NS Domain [Press Enter to keep]: " input_ns
+                    SLOW_NS=${input_ns:-$current_ns}
+                else
+                    while true; do
+                        read -p "Enter your SlowDNS NS Domain (e.g. ns.dns.homevpnpro.shop): " SLOW_NS
+                        [ -n "$SLOW_NS" ] && break
+                        echo -e "${RED}[!] NS Domain cannot be empty! Please try again.${PLAIN}"
+                    done
+                fi
+                echo "$SLOW_NS" > /etc/slowdns/ns_domain.conf
+
+                # 3. Key Pair စစ်ဆေးခြင်းနှင့် ထုတ်ယူခြင်း
+                mkdir -p /etc/slowdns
+                if [ ! -f "/etc/slowdns/server.key" ] || [ ! -f "/etc/slowdns/server.pub" ]; then
+                    echo -e "${YELLOW}[*] Generating SlowDNS Key Pair...${PLAIN}"
+                    /usr/local/bin/dnstt-server -gen-key -privkey-file /etc/slowdns/server.key -pubkey-file /etc/slowdns/server.pub
+                    chmod 600 /etc/slowdns/server.key
+                    chmod 644 /etc/slowdns/server.pub
+                fi
+
+                PUB_KEY=$(cat /etc/slowdns/server.pub 2>/dev/null)
+
+                # 4. Port 53 ရှင်းလင်းပြီး Systemd Service စတင်ခြင်း
+                echo -e "${YELLOW}[*] Starting SlowDNS server service...${PLAIN}"
+                systemctl stop systemd-resolved 2>/dev/null
+                systemctl disable systemd-resolved 2>/dev/null
+                echo "nameserver 1.1.1.1" > /etc/resolv.conf
+                echo "nameserver 8.8.8.8" >> /etc/resolv.conf
+                fuser -k 53/udp 2>/dev/null
+
+                cat << EOF > /etc/systemd/system/server-sldns.service
+[Unit]
+Description=SlowDNS DNSTT Server
+After=network.target dropbear.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/dnstt-server -udp :53 -privkey-file /etc/slowdns/server.key ${SLOW_NS} 127.0.0.1:109
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+                systemctl daemon-reload
+                systemctl enable --now server-sldns.service
+                systemctl restart server-sldns.service
+
+                # 5. Public Key နှင့် အချက်အလက်များ ထုတ်ပြပေးခြင်း
+                clear
+                echo -e "${CYAN}=====================================================${PLAIN}"
+                echo -e "${GREEN}        ★ SLOWDNS CONFIGURED SUCCESSFULLY ★         ${PLAIN}"
+                echo -e "${CYAN}=====================================================${PLAIN}"
+                echo -e "Status         : ${GREEN}Active (Running)${PLAIN}"
+                echo -e "Nameserver(NS) : ${YELLOW}${SLOW_NS}${PLAIN}"
+                echo -e "Forward Port   : ${GREEN}Dropbear (109)${PLAIN}"
+                echo -e "${CYAN}-----------------------------------------------------${PLAIN}"
+                echo -e "${WHITE}★ PUBLIC KEY (Copy this into HTTP Injector) :${PLAIN}"
+                echo -e "${GREEN}${PUB_KEY}${PLAIN}"
+                echo -e "${CYAN}-----------------------------------------------------${PLAIN}"
+                echo -e "${YELLOW}Cloudflare DNS Records Settings:${PLAIN}"
+                echo -e "1. A Record  : e.g. dns.yourdomain.com -> Your VPS IP (DNS only)"
+                echo -e "2. NS Record : ${SLOW_NS} -> dns.yourdomain.com (DNS only)"
+                echo -e "${CYAN}=====================================================${PLAIN}"
+                read -p "Press [Enter] to return..." dummy ;;
             6)
                 if ! command -v wg &> /dev/null; then
                     echo -e "${YELLOW}Installing WireGuard...${PLAIN}"
@@ -156,15 +238,14 @@ DROPOVR
             2)
                 read -p "Enter New Websocket Port: " wsp
                 if [ -n "$wsp" ]; then
-                    sed -i -E "s/(LISTEN_PORT\s*=\s*)[0-9]+/\1$wsp/" /usr/local/bin/ws-stunnel 2>/dev/null
-                    sed -i -E "s/(:)[0-9]+/\1$wsp/g" /etc/systemd/system/ws-stunnel.service 2>/dev/null
-                    systemctl daemon-reload && systemctl restart ws-dropbear 2>/dev/null
+                    sed -i -E "s/(LISTEN_PORT\s*=\s*)[0-9]+/\1$wsp/" /usr/local/bin/ws-dropbear 2>/dev/null
+                    systemctl restart ws-dropbear 2>/dev/null
                     echo -e "${GREEN}Websocket port updated!${PLAIN}"; sleep 1.5
                 fi ;;
             3)
                 read -p "Enter New Stunnel SSL Port: " stp
                 if [ -n "$stp" ]; then
-                    sed -i -E "s/(accept\s*=\s*)[0-9]+/\1$stp/" /etc/stunnel/stunnel.conf 2>/dev/null
+                    sed -i -E "s/(accept\s*=\s*)[0-9\.:]+/\10.0.0.0:$stp/" /etc/stunnel/stunnel.conf 2>/dev/null
                     systemctl restart stunnel4 2>/dev/null
                     echo -e "${GREEN}Stunnel port updated!${PLAIN}"; sleep 1.5
                 fi ;;
@@ -206,14 +287,14 @@ ssl_manager() {
             1)
                 read -p "Enter Domain Name: " dom
                 if [ -n "$dom" ]; then
-                    systemctl stop ws-stunnel nginx apache2 2>/dev/null
+                    systemctl stop ws-dropbear nginx apache2 2>/dev/null
                     certbot certonly --standalone --agree-tos --register-unsafely-to-email -d "$dom"
-                    systemctl start ws-stunnel 2>/dev/null
+                    systemctl start ws-dropbear 2>/dev/null
                     echo -e "${GREEN}SSL request completed!${PLAIN}"; read -p "Press Enter..."
                 fi ;;
             2) certbot renew; read -p "Press Enter..." ;;
             3)
-                openssl req -new -newkey rsa:2048 -days 365 -nodes -x509 -subj "/C=US/ST=State/L=City/O=HomeVPN/CN=localhost" -keyout /etc/stunnel/stunnel.pem -out /etc/stunnel/stunnel.pem 2>/dev/null
+                openssl req -new -newkey rsa:2048 -days 3650 -nodes -x509 -subj "/C=US/ST=None/L=None/O=VPN/OU=SSH/CN=vpn" -keyout /etc/stunnel/stunnel.pem -out /etc/stunnel/stunnel.pem 2>/dev/null
                 systemctl restart stunnel4 2>/dev/null
                 echo -e "${GREEN}Self-Signed Certificate regenerated!${PLAIN}"; read -p "Press Enter..." ;;
             0) return ;;
@@ -338,7 +419,7 @@ limits_status() {
     while true; do
         clear
         echo -e "${RED}==================================================================================${PLAIN}"
-        echo -e "             ${YELLOW}★ SELECT VPN USER TO MANAGE LIMITS ★${PLAIN}"
+        echo -e "              ${YELLOW}★ SELECT VPN USER TO MANAGE LIMITS ★${PLAIN}"
         echo -e "${RED}==================================================================================${PLAIN}"
         user_list=($(awk -F: '$1 != "root" && $1 != "ubuntu" && $1 != "" {print $1}' "$DATA_DB" 2>/dev/null))
         if [ ${#user_list[@]} -eq 0 ]; then
@@ -377,7 +458,7 @@ limits_status() {
 users_full_status() {
     clear
     echo -e "${CYAN}========================================================================================${PLAIN}"
-    echo -e "                         ${YELLOW}★ VPN USERS FULL STATUS ★${PLAIN}"
+    echo -e "                          ${YELLOW}★ VPN USERS FULL STATUS ★${PLAIN}"
     echo -e "${CYAN}========================================================================================${PLAIN}"
     printf "%-12s %-12s %-12s %-10s %-12s %-10s %-14s\n" "USERNAME" "ONLINE/LIMIT" "USED DATA" "QUOTA" "REMAINING" "SPEED" "EXPIRED"
     echo -e "${RED}----------------------------------------------------------------------------------------${PLAIN}"
@@ -444,9 +525,7 @@ user_manager() {
                 read -p "Enter Speed Limit in Mbps (0 for unlimited): " sl; [ -z "$sl" ] && sl=0
                 read -p "Enter Expired Days (e.g. 30, 0 for lifetime): " exp_days; [ -z "$exp_days" ] && exp_days=30
                 
-                # ပြင်ဆင်ပြီးသား မှန်ကန်သော useradd command
                 useradd -m -s /bin/bash "$u"
-                
                 echo "$u:$p" | chpasswd
                 if [ "$exp_days" -gt 0 ] 2>/dev/null; then
                     exp_calc=$(date -d "+${exp_days} days" +"%Y-%m-%d")
